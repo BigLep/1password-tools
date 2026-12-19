@@ -16,6 +16,7 @@ Nothing `opfam` stores is meant to outlive the session you need it for. Start ea
 
 ```
 family/opfam add alex alex@example.com "op://Private/Alex 1Password/Secret Key"   # optional fourth argument: sign-in address (default my.1password.com)
+# with several accounts of your own: OP_ACCOUNT=my.1password.com family/opfam add ...
 family/opfam signin alex
 family/opfam alex vault list
 ...
@@ -24,7 +25,7 @@ family/opfam teardown                             # sign everyone out and delete
 
 ## What is stored, where, and for how long
 
-`add` reads the member's Secret Key from your own 1Password with `op read`, through your normal `op` setup (the desktop app, so Touch ID), and hands it to `op account add` in the `OP_SECRET_KEY` environment variable: it is never typed, printed or put on a command line. `op account add` then asks for the member's password.
+`add` reads the member's Secret Key from your own 1Password with `op read`, through your normal `op` setup (the desktop app, so Touch ID; if you have several accounts, prefix the command with `OP_ACCOUNT=<your account>` so the read uses the right one), and hands it to `op account add` in the `OP_SECRET_KEY` environment variable: it is never typed, printed or put on a command line. `op account add` then asks for the member's password.
 
 Everything else lives in `~/.config/op-family` (override with `OP_FAMILY_DIR`). `opfam` creates it with mode 700, resets that on every run, and puts a `.opfam` marker file in it. `teardown` refuses to touch a folder without that marker. Otherwise it signs each member out, then deletes, one by one, the session tokens, `op`'s config file and the marker, even if a sign-out failed, since the Secret Keys on disk are the bigger risk. It never deletes a folder recursively: it removes the folders only once empty, and lists anything else it finds for you to check. If any sign-out failed it names the members and exits 1; a session that had already expired has nothing to sign out, and any other stays valid until it has gone 30 minutes without use.
 

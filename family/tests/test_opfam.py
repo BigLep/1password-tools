@@ -166,6 +166,8 @@ class OpfamTest(unittest.TestCase):
         read, add = self.calls()
         self.assertEqual(read["argv"], ["read", "--no-newline", "--", "op://Private/Alex 1Password/Secret Key"])
         self.assertNotIn("OP_BIOMETRIC_UNLOCK_ENABLED", read["env"])  # your own op setup, with Touch ID
+        self.assertEqual(read["env"].get("OP_ACCOUNT"), "me")  # your OP_ACCOUNT picks which of your accounts
+        self.assertNotIn("OP_ACCOUNT", add["env"])
         self.assertEqual(add["argv"], ["--config", str(self.dir / "config"), "account", "add", "--address",
                                        "my.1password.com", "--email", "alex@example.com", "--shorthand", "alex"])
         self.assertEqual(add["env"].get("OP_SECRET_KEY"), "A3-FAKE-SECRET-KEY")
