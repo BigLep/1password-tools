@@ -1,0 +1,20 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - name: authenticators
+        run: uv run --no-project --python 3.12 --with cryptography python -I -m unittest discover -s authenticators/tests -v
+      - name: browsers
+        run: uv run --no-project --python 3.12 --with cryptography python -I -m unittest discover -s browsers/tests -v
