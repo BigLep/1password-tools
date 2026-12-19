@@ -15,7 +15,7 @@ Rules for the code:
   - Run `op` with an empty stdin (`stdin=subprocess.DEVNULL`), except when sending a template to `op item create`.
   - Edit items with field flags only; a template sent to `op item edit` replaces the whole item, passkeys included.
   - Put a secret on a command line only where `op` offers no other route, and state that exposure in the tool's README.
-- **Session tokens** go to `op` in the `OP_SESSION` environment variable, never as `--session` on the command line.
+- **Session tokens** go to `op` in the `OP_SESSION` environment variable, never as `--session` on the command line. ASSUMPTION: `op` reads `OP_SESSION`, as its [sign-in docs](https://www.1password.dev/cli/sign-in-manually/) say; not yet run against a live session.
 - **Files the tools write** (plans) are created with mode 600, and replaced in one step (write a temporary file, then rename).
 - **Reversible by default.** Every change to a vault goes plan, then human review, then apply. `apply` confirms first, marks each row done as soon as it is written so a rerun repeats nothing, refuses unknown input, and exits nonzero if anything failed. Prefer archiving to deleting.
 
