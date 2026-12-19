@@ -255,7 +255,51 @@ class Browser2opTest(unittest.TestCase):
         self.assertIn("craete", str(self.code))
         self.assertEqual((fake.keychain_reads, fake.creates), (0, []))
 
+    def test_failed_create_hides_escaped_forms_of_the_password(self):
+        tricky = 'qu"ote\\back-slash-cafè'
+        con = sqlite3.connect(self.chrome / "Default" / "Login Data")
+        con.execute("insert into logins (origin_url, signon_realm, username_value, password_value, blacklisted_by_user) "
+                    "values ('https://tricky.example.org/', 'https://tricky.example.org/', 'me', ?, 0)", (encrypt(tricky),))
+        con.commit()
+        con.close()
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        out = self.run_cmd(FakeRun(self.items, fail_creates=True), "apply", self.plan, "--yes")
+        for form in (tricky, json.dumps(tricky)[1:-1], json.dumps(tricky, ensure_ascii=False)[1:-1]):
+            self.assertNotIn(form, out)
+
+    def test_copy_is_retaken_when_the_browser_writes_meanwhile(self):
+        db = self.chrome / "Default" / "Login Data"
+        real_copy, calls = browser2op.shutil.copy2, []
+
+        def copy_then_write(src, dst):
+            real_copy(src, dst)
+            calls.append(src)
+            if len(calls) == 1:  # the browser saves something right after the first copy
+                with open(db, "ab") as f:
+                    f.write(b"\0")
+
+        with mock.patch.object(browser2op.shutil, "copy2", copy_then_write), \
+                mock.patch.object(browser2op.time, "sleep", lambda s: None):
+            browser2op.copy_db(db, self.tmp.name)
+        self.assertEqual(len(calls), 2)
+
+    def test_copy_gives_up_while_the_browser_keeps_writing(self):
+        db = self.chrome / "Default" / "Login Data"
+        real_copy = browser2op.shutil.copy2
+
+        def copy_then_write(src, dst):
+            real_copy(src, dst)
+            with open(db, "ab") as f:
+                f.write(b"\0")
+
+        with mock.patch.object(browser2op.shutil, "copy2", copy_then_write), \
+                mock.patch.object(browser2op.time, "sleep", lambda s: None), self.assertRaises(OSError) as cm:
+            browser2op.copy_db(db, self.tmp.name)
+        self.assertIn("quit the browser", str(cm.exception))
+
     def test_plan_file_is_private(self):
+        Path(self.plan).write_text("old")
+        os.chmod(self.plan, 0o644)
         self.run_cmd(FakeRun(self.items), "plan", self.plan)
         self.assertEqual(os.stat(self.plan).st_mode & 0o777, 0o600)
 

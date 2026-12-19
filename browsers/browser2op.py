@@ -67,17 +67,32 @@ def profile_names(browser_dir):
     return {d: (v.get("name") or d) for d, v in cache.items()}
 
 
-def copy_db(path, tmpdir):
+def copy_db(path, tmpdir, attempts=5):
     """Browsers lock their databases; work on a private copy.
 
-    The write-ahead log (`-wal`) is copied too: recent saves can still be in it rather than in the main file.
+    The write-ahead log (`-wal`) is copied too, since recent saves can still be in it rather than in the main
+    file. The two files are copied at different moments, so if the browser changes either one meanwhile (for
+    example by moving the log into the main file), the copy is thrown away and taken again.
     """
-    dst = Path(tmpdir) / f"{abs(hash(str(path)))}.sqlite"
-    shutil.copy2(path, dst)
+    path = Path(path)
     wal = Path(f"{path}-wal")
-    if wal.is_file():
-        shutil.copy2(wal, Path(f"{dst}-wal"))
-    return dst
+    dst = Path(tmpdir) / f"{abs(hash(str(path)))}.sqlite"
+    dst_wal = Path(f"{dst}-wal")
+
+    def state():
+        return tuple((p.stat().st_size, p.stat().st_mtime_ns) if p.exists() else None for p in (path, wal))
+
+    for _ in range(attempts):
+        before = state()
+        shutil.copy2(path, dst)
+        if dst_wal.exists():
+            dst_wal.unlink()
+        if wal.is_file():
+            shutil.copy2(wal, dst_wal)
+        if state() == before:
+            return dst
+        time.sleep(0.5)
+    raise OSError(f"{path} kept changing while it was being copied; quit the browser and try again")
 
 
 def scan(tmpdir, browsers=BROWSERS):
@@ -118,13 +133,21 @@ def op(args, account, stdin=None):
 
 
 def write_plan(path, rows):
-    """Write the plan in one step (temporary file, then rename), so an interruption never leaves half a file."""
-    tmp = f"{path}.tmp"
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=PLAN_FIELDS, extrasaction="ignore")
-        w.writeheader()
-        w.writerows(rows)
-    os.replace(tmp, path)
+    """Write the plan in one step, so an interruption never leaves half a file.
+
+    The rows go to a new, uniquely named mode-600 file next to the plan (mkstemp: never an existing file or
+    symlink), which then replaces the plan.
+    """
+    fd, tmp = tempfile.mkstemp(prefix=".plan-", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with open(fd, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=PLAN_FIELDS, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def cmd_plan(args):
@@ -271,8 +294,9 @@ def cmd_apply(args):
                 if ok or "Conflict" not in err:
                     break
                 time.sleep(2 * (attempt + 1))
-            if password:
-                err = err.replace(password, "<password>")
+            if password:  # also the escaped spellings, since the password reached op inside JSON
+                for form in {password, json.dumps(password)[1:-1], json.dumps(password, ensure_ascii=False)[1:-1]}:
+                    err = err.replace(form, "<password>")
             password = item = None
             if ok:
                 print(f"  OK    {label}")
