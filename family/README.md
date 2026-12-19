@@ -8,7 +8,9 @@ Cleaning up a family's passwords means reading more than your own vaults: each m
 - With the app integration on, `op account add` refuses: "1Password CLI is now connected with the 1Password app. Add an account through the 1Password app."
 - With the integration turned off for a command (`OP_BIOMETRIC_UNLOCK_ENABLED=false`) and a separate config folder (`op --config DIR`), manual sign-in works, and your own `op` setup is left alone.
 
-`opfam` wraps those two settings, names each member by a shorthand, and keeps a session token per member so a script or an agent can run `op` as them without ever handling their password.
+`opfam` wraps those two settings, names each member by a shorthand, and keeps a session token per member so a script or an agent can run `op` as them without ever handling their password. It also unsets `OP_ACCOUNT`, `OP_SERVICE_ACCOUNT_TOKEN` and `OP_CONNECT_*` for its commands, so it never silently acts as someone else.
+
+**A session token is as good as the member's sign-in until it expires.** Whoever can read `sessions/<member>`, or runs `opfam <member> ...`, can read every secret in that member's vaults (`item get --format json` included). An agent you let run `opfam` therefore has that access; keep its other permissions tight (see the warning in the [top-level README](../README.md)).
 
 ## Setup, once per member
 
@@ -22,8 +24,8 @@ family/opfam alex vault list
 
 Config and tokens live in `~/.config/op-family` (override with `OP_FAMILY_DIR`), with folders mode 700 and files mode 600:
 
-- `config/`: the `op` config holding the manually added accounts. It holds no passwords; `op` stores each Secret Key encrypted.
-- `sessions/<member>`: the member's current session token.
+- `config/`: the `op` config holding the manually added accounts. It holds no passwords, but `op` stores each member's **Secret Key in plain text** there (observed with `op` 2.43), protected only by the file's mode. Anything running as you, an agent included, can read it, so tear this folder down when you are done.
+- `sessions/<member>`: the member's current session token. `opfam` resets these modes on every run and replaces the token file by renaming, so a symlink placed there can't redirect it.
 
 ## Day to day
 
@@ -33,7 +35,7 @@ family/opfam alex item list --vault <vault ID> --format json
 
 Every member's own vault is called `Private`, so pass vault IDs (from `vault list`), not names.
 
-Session tokens expire after 30 minutes without use. When a command fails with "no active session found", rerun `family/opfam signin <member>` in your own terminal. With an agent, that is the agent's cue to stop and ask you: only you type the member's password.
+Session tokens expire after 30 minutes without use; each command resets that clock. When a command fails with "no active session found", rerun `family/opfam signin <member>` in your own terminal. With an agent, that is the agent's cue to stop and ask you: only you type the member's password.
 
 ## Tearing down
 

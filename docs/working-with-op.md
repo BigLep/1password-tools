@@ -6,6 +6,7 @@ What I learned about `op` (version 2.43, December 2026) while sorting and de-dup
 
 - Always pass `--account`. If you also have work accounts, `op` otherwise uses whichever you signed in to last.
 - Your own account is easiest through the desktop app integration (Touch ID). Other members of the same family account need manual sign-in: see [family](../family/README.md).
+- An account added manually (`op account add`) keeps its Secret Key in plain text in `op`'s config file, protected only by the file's mode (observed with `op` 2.43). The app integration doesn't store one there.
 
 ## Reading items
 
@@ -44,7 +45,7 @@ What I learned about `op` (version 2.43, December 2026) while sorting and de-dup
 What worked:
 
 - **Metadata only.** The agent works from `op item list` output. Secret values are read only inside a script that compares or checks them in memory and prints nothing secret: password equality as letters, TOTP present yes or no.
-- **People type secrets.** You type every password and Secret Key, including other family members' (`opfam signin` in your own terminal). The agent only ever gets a short-lived session token.
+- **People type secrets.** You type every password and Secret Key, including other family members' (`opfam signin` in your own terminal). The agent only ever gets a session token, but that token reads every secret in the member's vaults until it has been idle for 30 minutes, so the agent's script discipline, not the token, is what keeps secrets out of its context.
 - **Proposal, review, then apply.** Every change is first written as a Markdown or CSV proposal that a person reviews and edits. A script then applies exactly the approved rows, with a dry run first whose count is compared with the proposal.
 - **Reversible by default.** Archive rather than delete, tag before archiving, never touch items tagged as having a passkey or with a TOTP code, and re-list after every batch to confirm the counts.
 - **Private metadata stays local.** Titles, usernames and websites are private too. Keep them in local files, never in an issue, a chat message or an online service.

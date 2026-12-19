@@ -18,7 +18,7 @@ Edit the three `/path/to/...` entries in [`authy-nono-profile.json`](authy-nono-
 PROFILE=/path/to/1password-tools/authenticators/authy-nono-profile.json
 TOOL=/path/to/iauhty-export
 BACKUPS="/path/to/MobileSync/Backup"
-iauhty() { nono run --no-audit --no-rollback --allow-cwd -p "$PROFILE" -- /opt/homebrew/bin/python3 -I -B -c "import sys; sys.path.insert(0, '$TOOL'); from iauhty_export.cli import main; sys.exit(main())" "$@"; }
+iauhty() { nono run --no-audit --no-rollback --allow-cwd -p "$PROFILE" -- /opt/homebrew/bin/python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from iauhty_export.cli import main; sys.exit(main())' "$TOOL" "$@"; }
 iauhty list --root "$BACKUPS"
 iauhty extract --root "$BACKUPS" --output authy.json
 ```

@@ -12,7 +12,7 @@ Unofficial tools and notes for moving into and managing [1Password](https://1pas
 > - **Keep secrets out of the agent's context.** Let the agent work from metadata, type every password and Secret Key yourself, and never let it run `op read`, `op item get --reveal` or anything that prints a secret.
 > - **Make changes reversible.** Dry-run first, archive rather than delete, and have a current backup (1Password's 1PUX export, kept offline and encrypted) before any bulk change.
 
-Everything here was written while moving a family off LastPass, Apple Passwords, browser password stores and several authenticator apps, with an AI coding agent doing much of the work. The tools are built so that neither the agent nor the logs ever see a password or one-time-code secret: they work from metadata, keep secrets in memory inside one process, and write reviewable plans before changing anything.
+Everything here was written while moving a family off LastPass, Apple Passwords, browser password stores and several authenticator apps, with an AI coding agent doing much of the work. The tools are built so that neither the agent nor the logs see a password or one-time-code secret: they work from metadata, keep secrets in memory inside one process, and write reviewable plans before changing anything. Two exceptions are worth knowing: `lpa2op.py` hands each TOTP secret to `op` on its command line, where other processes on the same Mac can briefly see it, and a family member's session token (`family/opfam`) gives whoever holds it every secret in that member's vaults until it expires.
 
 ## What's here
 
@@ -32,11 +32,10 @@ macOS, the 1Password CLI `op` (signed in), and [uv](https://docs.astral.sh/uv/) 
 ## Tests
 
 ```
-uv run --no-project --with cryptography python -I -m unittest discover -s authenticators/tests
-uv run --no-project --with cryptography python -I -m unittest discover -s browsers/tests
+./test.sh
 ```
 
-`op`, the macOS keychain and browser profiles are replaced by fakes, so no 1Password account is needed. CI runs the same commands.
+`op`, the macOS keychain and browser profiles are replaced by fakes, so no 1Password account is needed. It needs uv, and zsh for the `opfam` tests. CI runs the same script.
 
 ## License
 

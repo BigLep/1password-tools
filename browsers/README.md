@@ -10,13 +10,13 @@ uv run browsers/browser2op.py apply [PLAN.csv] [--account ACCOUNT] [--vault Priv
 uv run browsers/browser2op.py check [PLAN.csv] [--verbose]
 ```
 
-- **plan** lists every saved login in every profile of each browser (site, username, profile name; no passwords are read) and compares them with your 1Password logins. A login 1Password already has (same site and username) is marked `skip` with the matching item's ID, as are Android app logins and repeats across profiles. The CSV has no secrets.
-- **apply** decrypts and imports only the rows marked `create`. It asks macOS for each browser's "Safe Storage" key (macOS shows a prompt; click Allow), decrypts in this process, and sends each item to `op item create` on stdin, so passwords are never printed, written to disk or put on a command line. New logins are tagged `Imported/<Browser> <profile>`. Optional `account` and `vault` columns send a row elsewhere. Imported rows are marked `done`, so a rerun creates nothing twice.
-- **check** compares the browser's password with the matching 1Password login for rows already in 1Password and reports only `same` or `DIFFERENT`.
+- **plan** lists every saved login in every profile of each browser (site, username, profile name; no passwords are read) and compares them with your 1Password logins. A login 1Password already has (same host, ignoring a leading `www.`, and same username) is marked `skip` with the matching item's ID, as are Android app logins and repeats across profiles. The CSV has no secrets and is created readable only by you.
+- **apply** decrypts and imports only the rows marked `create`. It asks macOS for each browser's "Safe Storage" key (macOS shows a prompt; click Allow), decrypts in this process, and sends each item to `op item create` on stdin, so passwords are never printed, written to disk or put on a command line. Before importing a row it checks the saved login still has the reviewed site and username. New logins are tagged `Imported/<Browser> <profile>`. Optional `account` and `vault` columns send a row elsewhere. Each imported row is marked `done` in the CSV straight away, so a rerun after a failure or an interruption creates nothing twice. It exits with status 1 if any row failed.
+- **check** reads both passwords, the browser's and the matching 1Password login's, for rows already in 1Password, and reports only `same` or `DIFFERENT`.
 
 Review the plan before applying: set `action` to `skip` for profiles that belong to someone else, old jobs or test accounts. Where `check` says `DIFFERENT`, the browser copy is often an old password, but not always; decide per site.
 
-The "Login Data" databases are copied before reading, so the browsers can stay open.
+The "Login Data" databases, with their write-ahead logs, are copied before reading, so the browsers can stay open; quitting them first gives the most consistent copy.
 
 ## browser-nosave.py: stop the browsers saving passwords
 
@@ -32,8 +32,4 @@ Quit the browsers first: they rewrite their Preferences file on exit and would u
 
 ## Tests
 
-```
-uv run --no-project --with cryptography python -I -m unittest discover -s browsers/tests
-```
-
-The tests build fake browser profiles and replace the keychain and `op` with fakes.
+`./test.sh` from the repo root. The tests build fake browser profiles and replace the keychain and `op` with fakes.
