@@ -228,8 +228,12 @@ def checklist(rows):
         info = BROWSERS[b]
         print(f"  {info['label']} / {pname} ({pdir}): open -na \"{info['app']}\" --args "
               f"--profile-directory=\"{pdir}\" {info['scheme']}://password-manager/passwords")
-        for r in rs:
-            print(f"    [ ] {b2o.site_key(r['url']) or r['url']}  {r['username'] or '(no username)'}")
+        logins = {}
+        for r in rs:  # the same login saved under several pages of a site is one line
+            k = (b2o.site_key(r["url"]) or r["url"], r["username"] or "(no username)")
+            logins[k] = logins.get(k, 0) + 1
+        for (site, user), n in sorted(logins.items()):
+            print(f"    [ ] {site}  {user}" + (f"  ({n} saved)" if n > 1 else ""))
     print("  (Or open that profile's Settings and search for Passwords.) Delete one login at a time; avoid "
           "'Delete browsing data' and 'Delete all Google Password Manager data', which also delete passkeys.")
 
@@ -282,7 +286,7 @@ def cmd_apply(args):
     print(f"Done: {deleted} deleted, {failed} failed." + (" Rerun apply to retry the failures." if failed else ""))
     if manual:
         checklist(manual)
-    print(f"Then run: python3 -I browsers/browser-clear.py verify {args.plan}")
+    print(f"Then run: python3 -I {Path(__file__).resolve()} verify {args.plan}")
     if failed:
         sys.exit(1)
 

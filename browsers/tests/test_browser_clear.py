@@ -201,6 +201,17 @@ class BrowserClearTest(unittest.TestCase):
         self.assertEqual(rows["https://github.com/session"]["action"], "delete")
         self.assertIn('--profile-directory="Profile 1" chrome://password-manager/passwords', out)
         self.assertIn("[ ] github.com  octo", out)
+
+    def test_checklist_lists_a_login_saved_under_several_pages_once(self):
+        con = sqlite3.connect(self.work)
+        con.execute("insert into logins (origin_url, signon_realm, username_value, password_value) values "
+                    "('https://github.com/login', 'https://github.com/', 'octo', x'01')")
+        con.commit()
+        con.close()
+        self.plan_default()
+        out = self.run_cmd("apply", self.plan, "--yes")
+        self.assertEqual(out.count("github.com  octo"), 1)
+        self.assertIn("[ ] github.com  octo  (2 saved)", out)
         [bak] = self.backups(self.personal)
         self.assertEqual(os.stat(bak).st_mode & 0o777, 0o600)
         self.assertEqual(len(users(bak)), 4)
