@@ -37,14 +37,24 @@ quiet() { "$@" 2> >(grep -v 'non-standard location' >&2); }
 [[ $# -ge 1 ]] || usage
 
 if [[ "$1" == teardown ]]; then
+  # Always delete the local secrets, even when a sign-out fails: the Secret Keys on disk are the bigger risk.
+  # Only the two folders opfam creates are removed, so a mistaken OP_FAMILY_DIR can't delete anything else.
   [[ $# -eq 1 ]] || usage
+  failed=()
   if [[ -d "$SESSIONS" ]]; then
     for token_file in "$SESSIONS"/*(N); do
-      OP_SESSION="$(<"$token_file")" quiet op --config "$CONFIG" signout --account "${token_file:t}" || true
+      member="${token_file:t}"
+      OP_SESSION="$(<"$token_file")" quiet op --config "$CONFIG" signout --account "$member" || failed+=("$member")
     done
   fi
-  rm -rf -- "$DIR"
-  echo "Signed out and deleted $DIR (the accounts, their Secret Keys and the session tokens)." >&2
+  rm -rf -- "$CONFIG" "$SESSIONS"
+  rmdir -- "$DIR" 2>/dev/null || true  # only if nothing else is in it
+  if (( ${#failed} )); then
+    echo "Deleted the accounts, Secret Keys and session tokens, but signing out failed for: ${failed[*]}." >&2
+    echo "Those sessions stay valid until they have gone 30 minutes without use." >&2
+    exit 1
+  fi
+  echo "Signed everyone out and deleted the accounts, Secret Keys and session tokens." >&2
   exit 0
 fi
 

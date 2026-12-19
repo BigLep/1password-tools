@@ -19,12 +19,12 @@ family/opfam add alex alex@example.com            # optional third argument: sig
 family/opfam signin alex
 family/opfam alex vault list
 ...
-family/opfam teardown                             # sign everyone out and delete everything opfam stored
+family/opfam teardown                             # sign everyone out and delete what opfam stored
 ```
 
 ## What is stored, where, and for how long
 
-Everything lives in `~/.config/op-family` (override with `OP_FAMILY_DIR`). `opfam` creates it with mode 700, resets that on every run, and `teardown` deletes it.
+Everything lives in `~/.config/op-family` (override with `OP_FAMILY_DIR`). `opfam` creates it with mode 700 and resets that on every run. `teardown` signs each member out, deletes `config/` and `sessions/` (even if a sign-out failed, since the Secret Keys on disk are the bigger risk), and removes the folder if nothing else is in it. If any sign-out failed it names the members and exits 1: their sessions stay valid until they have gone 30 minutes without use.
 
 | What | Where | Who can read it | Until |
 |---|---|---|---|
