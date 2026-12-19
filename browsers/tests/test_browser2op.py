@@ -1,7 +1,8 @@
-"""Tests for browser2op.py with fake browser profiles, keychain and `op`. Run with: uv run --with cryptography python -m unittest"""
+"""Tests for browser2op.py with fake browser profiles, keychain and `op`. Run from the repo root with ./test.sh."""
 
 import csv
 import hashlib
+import os
 import io
 import json
 import sqlite3
@@ -9,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -20,6 +21,7 @@ import browser2op  # noqa: E402
 
 SAFE_STORAGE = "fake-safe-storage-password"
 SECRET = "Correct-Horse-Battery-9"
+SECRET2 = "Second-Secret-7"
 
 
 def encrypt(plain):
@@ -44,14 +46,23 @@ def make_profile(root, prof, logins, fname="Login Data"):
 
 
 class FakeRun:
-    def __init__(self, items, op_passwords=None):
-        self.items, self.creates = items, []
-        self.op_passwords = op_passwords or {}
+    """Stands in for subprocess.run for `security` (the keychain) and `op`.
 
-    def __call__(self, argv, input=None, capture_output=True, text=True):
+    fail_creates: every `item create` fails, echoing the template it was given, as a worst case for leaks.
+    interrupt_after: raise KeyboardInterrupt on the create after this many successful ones.
+    """
+
+    def __init__(self, items, op_passwords=None, fail_creates=False, interrupt_after=None):
+        self.items, self.creates, self.keychain_reads = items, [], 0
+        self.op_passwords = op_passwords or {}
+        self.fail_creates, self.interrupt_after = fail_creates, interrupt_after
+
+    def __call__(self, argv, input=None, stdin=None, capture_output=True, text=True):
         if argv[0] == "security":
+            self.keychain_reads += 1
             return subprocess.CompletedProcess(argv, 0, stdout=SAFE_STORAGE + "\n", stderr="")
         assert argv[0] == "op"
+        assert input is not None or stdin is subprocess.DEVNULL, "op must not inherit stdin"
         if argv[1:3] == ["item", "list"]:
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(self.items), stderr="")
         if argv[1:3] == ["item", "get"]:
@@ -59,6 +70,10 @@ class FakeRun:
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(
                 {"id": argv[3], "fields": [{"purpose": "PASSWORD", "value": pw}]}), stderr="")
         if argv[1:3] == ["item", "create"]:
+            if self.fail_creates:
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="[ERROR] invalid item: " + input)
+            if self.interrupt_after is not None and len(self.creates) >= self.interrupt_after:
+                raise KeyboardInterrupt
             self.creates.append((argv, json.loads(input)))
             return subprocess.CompletedProcess(argv, 0, stdout='{"id":"new"}', stderr="")
         raise AssertionError(argv)
@@ -77,10 +92,12 @@ class Browser2opTest(unittest.TestCase):
             ("https://github.com/session", "https://github.com/", "octo", encrypt("x"), 0),
             ("https://never.example.org/", "https://never.example.org/", "", b"", 1),
             ("android://abc@com.app/", "android://abc@com.app/", "me", encrypt("y"), 0),
+            ("https://shop.example.net/", "https://shop.example.net/", "me", encrypt(SECRET2), 0),
         ])
         make_profile(chrome, "Profile 1", [
             ("https://example.com/other", "https://example.com/", "me@example.com", encrypt("dupe"), 0),
         ], fname="Login Data For Account")
+        self.chrome = chrome
         self.browsers = {"chrome": {"label": "Chrome", "dir": chrome, "service": "Chrome Safe Storage"}}
         self.plan = str(root / "plan.csv")
         self.items = [{"id": "gh", "title": "github.com", "urls": [{"href": "https://github.com"}],
@@ -89,13 +106,22 @@ class Browser2opTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_cmd(self, fake, *argv):
+    def run_cmd(self, fake, *argv, answer=None):
+        """Run main() and return stdout + stderr; the exit code is kept in self.code (None for a normal return)."""
         out = io.StringIO()
+        self.code = None
         with mock.patch.dict(browser2op.BROWSERS, self.browsers, clear=True), \
                 mock.patch.object(browser2op.subprocess, "run", fake), \
-                mock.patch.object(sys, "argv", ["browser2op.py", *argv]), redirect_stdout(out):
-            browser2op.main()
+                mock.patch.object(sys, "argv", ["browser2op.py", *argv]), \
+                mock.patch("builtins.input", lambda prompt="": answer), redirect_stdout(out), redirect_stderr(out):
+            try:
+                browser2op.main()
+            except SystemExit as e:
+                self.code = e.code
         return out.getvalue()
+
+    def actions(self):
+        return {r["url"]: r["action"] for r in self.rows()}
 
     def rows(self):
         with open(self.plan, newline="") as f:
@@ -104,7 +130,7 @@ class Browser2opTest(unittest.TestCase):
     def test_plan_lists_logins_and_marks_skips(self):
         out = self.run_cmd(FakeRun(self.items), "plan", self.plan)
         rows = {(r["profile_name"], r["url"]): r for r in self.rows()}
-        self.assertEqual(len(rows), 4)  # blacklisted entry left out
+        self.assertEqual(len(rows), 5)  # blacklisted entry left out
         self.assertEqual(rows[("Personal", "https://www.example.com/login")]["action"], "create")
         self.assertIn("already in 1Password", rows[("Personal", "https://github.com/session")]["note"])
         self.assertEqual(rows[("Personal", "android://abc@com.app/")]["action"], "skip")
@@ -116,7 +142,7 @@ class Browser2opTest(unittest.TestCase):
         self.run_cmd(FakeRun(self.items), "plan", self.plan)
         fake = FakeRun(self.items)
         out = self.run_cmd(fake, "apply", self.plan, "--yes")
-        self.assertEqual(len(fake.creates), 1)
+        self.assertEqual(len(fake.creates), 2)
         argv, item = fake.creates[0]
         self.assertEqual({f["id"]: f["value"] for f in item["fields"]}, {"username": "me@example.com", "password": SECRET})
         self.assertEqual(item["title"], "example.com")
@@ -153,7 +179,7 @@ class Browser2opTest(unittest.TestCase):
             return real(argv, input=input)
         with mock.patch.object(browser2op.time, "sleep", lambda s: None):
             self.run_cmd(flaky, "apply", self.plan, "--yes")
-        self.assertEqual(len(fake.creates), 1)
+        self.assertEqual(len(fake.creates), 2)
         self.assertNotIn("create", [r["action"] for r in self.rows()])
         fake2 = FakeRun(self.items)
         self.run_cmd(fake2, "apply", self.plan, "--yes")  # rerun creates nothing new
@@ -172,6 +198,83 @@ class Browser2opTest(unittest.TestCase):
         key = hashlib.pbkdf2_hmac("sha1", SAFE_STORAGE.encode(), b"saltysalt", 1003, 16)
         with self.assertRaises(ValueError):
             browser2op.decrypt(b"v20" + b"0" * 32, key)
+
+    def test_answering_no_reads_no_password_and_changes_nothing(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        before = Path(self.plan).read_text()
+        fake = FakeRun(self.items)
+        self.run_cmd(fake, "apply", self.plan, answer="no")
+        self.assertIn("nothing changed", str(self.code))
+        self.assertEqual((fake.keychain_reads, fake.creates), (0, []))
+        self.assertEqual(Path(self.plan).read_text(), before)
+
+    def test_failed_creates_hide_the_password_and_exit_nonzero(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        out = self.run_cmd(FakeRun(self.items, fail_creates=True), "apply", self.plan, "--yes")
+        self.assertEqual(self.code, 1)
+        self.assertEqual(out.count("FAIL"), 2)
+        self.assertNotIn(SECRET, out)
+        self.assertNotIn(SECRET2, out)
+        self.assertEqual(self.actions()["https://www.example.com/login"], "create")
+
+    def test_progress_is_saved_after_each_row(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_cmd(FakeRun(self.items, interrupt_after=1), "apply", self.plan, "--yes")
+        self.assertEqual([a for a in self.actions().values() if a in ("create", "done")], ["done", "create"])
+
+    def test_missing_database_fails_the_row_not_the_run(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        (self.chrome / "Default" / "Login Data").unlink()
+        out = self.run_cmd(FakeRun(self.items), "apply", self.plan, "--yes")
+        self.assertEqual(self.code, 1)
+        self.assertIn("could not read the browser's saved logins", out)
+
+    def test_changed_login_is_not_imported(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        con = sqlite3.connect(self.chrome / "Default" / "Login Data")
+        con.execute("update logins set username_value = 'someone-else' where origin_url = 'https://shop.example.net/'")
+        con.commit()
+        con.close()
+        fake = FakeRun(self.items)
+        out = self.run_cmd(fake, "apply", self.plan, "--yes")
+        self.assertEqual(self.code, 1)
+        self.assertIn("changed since plan", out)
+        self.assertEqual([item["title"] for _, item in fake.creates], ["example.com"])
+
+    def test_apply_refuses_unknown_action(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        rows = self.rows()
+        rows[0]["action"] = "craete"
+        with open(self.plan, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=browser2op.PLAN_FIELDS)
+            w.writeheader()
+            w.writerows(rows)
+        fake = FakeRun(self.items)
+        self.run_cmd(fake, "apply", self.plan, "--yes")
+        self.assertIn("craete", str(self.code))
+        self.assertEqual((fake.keychain_reads, fake.creates), (0, []))
+
+    def test_plan_file_is_private(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        self.assertEqual(os.stat(self.plan).st_mode & 0o777, 0o600)
+
+    def test_site_key_keeps_separate_sites_apart(self):
+        self.assertEqual(browser2op.site_key("https://www.example.com/login"), "example.com")
+        self.assertNotEqual(browser2op.site_key("https://bank.co.uk/"), browser2op.site_key("https://shop.co.uk/"))
+
+    def test_reads_logins_still_in_the_write_ahead_log(self):
+        db = Path(self.tmp.name) / "wal.sqlite"
+        con = sqlite3.connect(db)
+        con.execute("pragma journal_mode=wal")
+        con.execute("pragma wal_autocheckpoint=0")
+        con.execute("create table logins (id integer primary key, password_value blob)")
+        con.execute("insert into logins (password_value) values (x'01')")
+        con.commit()  # committed to the -wal file; con stays open, so it is not checkpointed into the main file
+        copy = browser2op.copy_db(db, self.tmp.name)
+        rows = sqlite3.connect(copy).execute("select count(*) from logins").fetchone()[0]
+        con.close()
+        self.assertEqual(rows, 1)
 
 
 if __name__ == "__main__":

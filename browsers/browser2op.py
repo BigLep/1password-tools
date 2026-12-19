@@ -14,7 +14,7 @@ Two steps, like lpa2op.py:
   2. apply: for each CSV row marked create, decrypts that one password and
             creates a 1Password login, tagged with the browser and profile.
 
-Only apply reads passwords. It asks macOS for each browser's "Safe Storage"
+plan reads no passwords; apply and check do. They ask macOS for each browser's "Safe Storage"
 key (macOS shows a prompt; click Allow), decrypts in this process, and sends
 each item to `op` on stdin as a JSON template, so passwords are never printed,
 written to disk, or put on a command line.
@@ -56,6 +56,7 @@ BROWSERS = {
 STORES = {"local": "Login Data", "google-account": "Login Data For Account"}
 PLAN_FIELDS = ["row", "browser", "profile_dir", "profile_name", "store", "login_id", "url", "username",
                "action", "note", "op_item_id", "account", "vault"]
+ACTIONS = ("create", "skip", "done")
 
 
 def profile_names(browser_dir):
@@ -67,9 +68,15 @@ def profile_names(browser_dir):
 
 
 def copy_db(path, tmpdir):
-    """Browsers lock their databases; work on a private copy."""
+    """Browsers lock their databases; work on a private copy.
+
+    The write-ahead log (`-wal`) is copied too: recent saves can still be in it rather than in the main file.
+    """
     dst = Path(tmpdir) / f"{abs(hash(str(path)))}.sqlite"
     shutil.copy2(path, dst)
+    wal = Path(f"{path}-wal")
+    if wal.is_file():
+        shutil.copy2(wal, Path(f"{dst}-wal"))
     return dst
 
 
@@ -97,15 +104,27 @@ def scan(tmpdir, browsers=BROWSERS):
 
 
 def site_key(url):
+    """The login's host without a leading www., so separate sites (bank.co.uk, shop.co.uk) never match."""
     host = (urlparse(url if "://" in url else "http://" + url).hostname or "").lower()
-    parts = [p for p in host.split(".") if p and p != "www"]
-    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+    return host[4:] if host.startswith("www.") else host
 
 
 def op(args, account, stdin=None):
-    p = subprocess.run(["op", *args, "--account", account], input=stdin, capture_output=True, text=True)
+    """Run `op`. stdin is empty unless given: some `op` commands read a piped stdin as an item template."""
+    stdin_arg = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
+    p = subprocess.run(["op", *args, "--account", account], capture_output=True, text=True, **stdin_arg)
     err = (p.stderr or "").strip().splitlines()
     return p.returncode == 0, p.stdout, (err[-1] if err else f"exit {p.returncode}")
+
+
+def write_plan(path, rows):
+    """Write the plan in one step (temporary file, then rename), so an interruption never leaves half a file."""
+    tmp = f"{path}.tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=PLAN_FIELDS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(tmp, path)
 
 
 def cmd_plan(args):
@@ -135,10 +154,7 @@ def cmd_plan(args):
                 seen[k] = r["row"]
             rows.append(r)
 
-    with open(args.plan, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=PLAN_FIELDS)
-        w.writeheader()
-        w.writerows(rows)
+    write_plan(args.plan, rows)
     print(f"{len(rows)} saved logins -> {args.plan}")
     by = {}
     for r in rows:
@@ -177,6 +193,13 @@ class PasswordReader:
         self.tmp, self.keys, self.dbs = tmp, {}, {}
 
     def get(self, r):
+        """Return one saved password. Every failure is raised as ValueError, so callers can report it per row."""
+        try:
+            return self._get(r)
+        except (OSError, sqlite3.Error) as e:
+            raise ValueError(f"could not read the browser's saved logins: {e}") from None
+
+    def _get(self, r):
         b = BROWSERS[r["browser"]]
         if r["browser"] not in self.keys:
             print(f"Asking macOS for the {b['label']} key; click Allow if prompted.")
@@ -187,10 +210,14 @@ class PasswordReader:
         src = b["dir"] / r["profile_dir"] / STORES[r["store"]]
         if src not in self.dbs:
             self.dbs[src] = sqlite3.connect(copy_db(src, self.tmp))
-        hit = self.dbs[src].execute("select password_value from logins where id = ?", (int(r["login_id"]),)).fetchone()
+        hit = self.dbs[src].execute("select origin_url, signon_realm, username_value, password_value from logins "
+                                    "where id = ?", (int(r["login_id"]),)).fetchone()
         if not hit:
             raise ValueError("login no longer in the browser")
-        return decrypt(hit[0], key)
+        origin, realm, user, blob = hit
+        if (origin or realm or "", user or "") != (r["url"], r["username"]):
+            raise ValueError("the saved login changed since plan (site or username); run plan again")
+        return decrypt(blob, key)
 
     def close(self):
         for con in self.dbs.values():
@@ -204,6 +231,9 @@ def label_of(r):
 def cmd_apply(args):
     with open(args.plan, newline="") as f:
         all_rows = list(csv.DictReader(f))
+    unknown = sorted({r["action"] for r in all_rows} - set(ACTIONS))
+    if unknown:
+        sys.exit(f"Unknown action {', '.join(map(repr, unknown))} in the plan; use one of {', '.join(ACTIONS)}.")
     todo = [r for r in all_rows if r["action"] == "create"]
     for r in todo:
         r["op_account"] = (r.get("account") or "").strip() or args.account
@@ -241,20 +271,21 @@ def cmd_apply(args):
                 if ok or "Conflict" not in err:
                     break
                 time.sleep(2 * (attempt + 1))
+            if password:
+                err = err.replace(password, "<password>")
             password = item = None
             if ok:
                 print(f"  OK    {label}")
                 done += 1
-                r["action"] = "done"  # so a rerun doesn't create it twice
+                r["action"] = "done"  # saved now, so a rerun after an interruption doesn't create it twice
+                write_plan(args.plan, all_rows)
             else:
                 print(f"  FAIL  {label}: {err}")
                 failed += 1
         reader.close()
-    with open(args.plan, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=PLAN_FIELDS, extrasaction="ignore")
-        w.writeheader()
-        w.writerows(all_rows)
     print(f"Done: {done} created, {failed} failed." + (" Rerun apply to retry the failures." if failed else ""))
+    if failed:
+        sys.exit(1)
 
 
 def cmd_check(args):
@@ -287,6 +318,8 @@ def cmd_check(args):
                 print(f"  {result:10s} {label} vs 1Password item {r['op_item_id']}")
         reader.close()
     print("Done: " + ", ".join(f"{v} {k.lower()}" for k, v in counts.items()))
+    if counts["FAIL"]:
+        sys.exit(1)
 
 
 def main():
