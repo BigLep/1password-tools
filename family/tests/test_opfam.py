@@ -185,6 +185,12 @@ class OpfamTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(self.dir.exists())
 
+    def test_runs_when_no_session_variables_are_set(self):
+        self.env = {k: v for k, v in self.env.items() if not k.startswith("OP_SESSION")}
+        r = self.opfam("signin", "alex")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Signing in as alex", r.stderr)
+
     def test_usage(self):
         self.assertEqual(self.opfam().returncode, 2)
         self.assertEqual(self.opfam("add", "alex", "alex@example.com").returncode, 2)

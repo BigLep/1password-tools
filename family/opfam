@@ -44,7 +44,7 @@ fi
 export OP_BIOMETRIC_UNLOCK_ENABLED=false
 # Anything that would make op act as someone else: a default account, a service account, a Connect server.
 unset OP_ACCOUNT OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_HOST OP_CONNECT_TOKEN
-unset -m 'OP_SESSION*'
+unset -m 'OP_SESSION*' || true  # fails when nothing matches, which set -e would turn into a silent exit
 
 # op warns on every command that the config folder is non-standard; drop that line. Only for
 # non-interactive commands: grep would hold back op's password prompt, which has no trailing newline.
