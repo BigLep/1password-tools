@@ -2,6 +2,16 @@
 
 Unofficial tools and notes for moving into and managing [1Password](https://1password.com) with the [`op` CLI](https://developer.1password.com/docs/cli/), including families and AI agents. Not affiliated with or endorsed by 1Password.
 
+> [!WARNING]
+> **Working with passwords and AI agents is risky. Use these tools at your own risk.**
+>
+> These scripts read and write the most sensitive data you have. An agent that can run `op` can read every secret your session can reach, and a mistake or a malicious instruction hidden in a web page, file or item can turn that into a leak or a wiped vault. The safeguards described here reduce that risk; they do not remove it. Before you use anything here:
+>
+> - **Read the code yourself, and have your agent review it for vulnerabilities before running it.** Don't trust it because it is public, or because an agent wrote or recommends it. That includes these scripts.
+> - **Run agents in a sandbox.** For example, run the agent with [nono](https://nono.sh) so it has no network access beyond what it needs and can only write to one working folder, the way [`authenticators/authy.md`](authenticators/authy.md) runs a third-party export tool.
+> - **Keep secrets out of the agent's context.** Let the agent work from metadata, type every password and Secret Key yourself, and never let it run `op read`, `op item get --reveal` or anything that prints a secret.
+> - **Make changes reversible.** Dry-run first, archive rather than delete, and have a current backup (1Password's 1PUX export, kept offline and encrypted) before any bulk change.
+
 Everything here was written while moving a family off LastPass, Apple Passwords, browser password stores and several authenticator apps, with an AI coding agent doing much of the work. The tools are built so that neither the agent nor the logs ever see a password or one-time-code secret: they work from metadata, keep secrets in memory inside one process, and write reviewable plans before changing anything.
 
 ## What's here
