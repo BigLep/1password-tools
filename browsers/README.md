@@ -1,6 +1,6 @@
 # Browser passwords into 1Password
 
-Tools for Chromium browsers on macOS (Chrome, Brave and Dia): copy their saved passwords into 1Password, then stop them saving new ones.
+Tools for Chromium browsers on macOS (Chrome, Brave and Dia): copy their saved passwords into 1Password, stop them saving new ones, then delete the browser copies.
 
 ## browser2op.py: copy saved passwords
 
@@ -29,6 +29,43 @@ python3 -I browsers/browser-nosave.py --apply --skip Work leave a profile alone
 ```
 
 Quit the browsers first: they rewrite their Preferences file on exit and would undo the change. Each changed file is backed up next to it as `Preferences.bak-nosave`. Run without `--apply` after reopening to confirm the setting stuck; sync can bring a profile's old setting back.
+
+## browser-clear.py: delete the browser copies
+
+Once 1Password has a browser's logins, delete them from the browser so there is one copy to keep current:
+
+```
+python3 -I browsers/browser-clear.py plan   [PLAN.csv] [--browser chrome] [--account ACCOUNT]... [--skip PROFILE]...
+python3 -I browsers/browser-clear.py apply  [PLAN.csv] [--yes]
+python3 -I browsers/browser-clear.py verify [PLAN.csv]
+```
+
+The plan defaults to `browser-clear-plan.csv`. Nothing is decrypted and no "Safe Storage" key is requested; deleting a row doesn't need one.
+
+- **plan** lists every saved login in every profile, as `browser2op.py plan` does (site, username, profile; no passwords are read), and compares them with the 1Password logins of each `--account` (repeatable; default `my.1password.com`), using the same rule: same host ignoring a leading `www.`, same username. A login 1Password has is marked `delete`; everything else `keep`, with the reason in `note`. `--skip` takes a profile name or folder and keeps all of that profile's logins. The `synced` column says whether the login's database syncs, and `how` says how it will be deleted: `file` (by this tool) or `browser` (by you, in the browser). The CSV has no secrets and is created readable only by you.
+- **apply** confirms, then for `how=file` rows deletes them from the browser's database, one database at a time: it refuses while that browser is running, checks the database still doesn't sync, backs it up next to itself as `Login Data.bak-clear-<date>-<time>` (readable only by you), checks each row still has the reviewed site and username, deletes the rows in one transaction with SQLite foreign keys on (so the login's notes and leaked-password warnings go with it, as when the browser deletes it), and checks the result. If anything fails before the commit, nothing in that database changes. Each database's rows are marked `done` in the CSV right after its commit. If `apply` is stopped between the commit and saving the CSV, those rows still say `delete`; a rerun finds them gone and marks them `done` without deleting anything else. For `how=browser` rows it changes nothing and prints a checklist per profile of the logins to delete in the browser's own password manager. It exits with status 1 if any row failed.
+- **verify** rescans (browsers may be open), marks `delete` rows whose login is gone as `done`, and reports any `done` login that is back as `RETURNED` (sync restored it), setting it back to `delete` with `how=browser`. Run it after deleting in the browsers, and again a day later, once sync has run.
+
+Review the plan before applying: change `delete` to `keep` for anything you want left in the browser.
+
+The backup holds the browser's passwords, still encrypted with the browser's key, exactly as the original file does. Delete the `.bak-clear-*` files once `verify` is clean. To undo, quit the browser and copy the backup over `Login Data` (or `Login Data For Account`).
+
+### Why synced logins are deleted in the browser
+
+A database syncs when it holds sync records (its `sync_model_metadata` or `sync_entities_metadata` table has rows, or the tables are missing so the tool can't tell). That covers logins saved to a Google account (`Login Data For Account`), Chrome Sync and Brave Sync. Deleting rows from such a file doesn't work:
+
+- Chromium sends a deletion to the sync server only when its own password store deletes the login ([`password_sync_bridge.cc`](https://github.com/chromium/chromium/blob/43c646eb9ef637ff3c3f8b9f5a4a50e97ed5c59f/components/password_manager/core/browser/sync/password_sync_bridge.cc#L320-L377), `ActOnPasswordStoreChanges`).
+- When it finds sync records for a row that is gone, it forgets the row locally and tells the server nothing ([`client_tag_based_data_type_processor.cc`](https://github.com/chromium/chromium/blob/43c646eb9ef637ff3c3f8b9f5a4a50e97ed5c59f/components/sync/model/client_tag_based_data_type_processor.cc#L1324-L1343), `ConsumeDataBatch`: "treat it as if UntrackEntity() had been called").
+- A full resync adds back any login that "exists only in the remote model" (`MergeFullSyncData` in the same bridge), and Chrome forces one at startup in several ordinary cases, such as after a browser update adds password fields (`PasswordSyncBridge::Init`).
+
+So the copy on Google's or Brave's servers, and on your other devices, would stay and could come back. Delete those logins in the browser instead, one at a time: for Chrome, Google Password Manager (`chrome://password-manager/passwords`) or [passwords.google.com](https://support.google.com/chrome/answer/95606) for Google account logins. Avoid "Delete browsing data" and "Delete all Google Password Manager data": they delete every login in the profile, and the second deletes passkeys too ([Google](https://support.google.com/chrome/answer/95606)), which `op` can't see. ASSUMPTION: a login deleted in desktop Chrome's password manager is deleted from the Google account and so from your other devices; Google's help says so only for Android ([Google](https://support.google.com/chrome/answer/2392709)).
+
+Brave builds Chromium's password sync bridge unchanged on macOS ([brave-core](https://github.com/brave/brave-core/blob/732a95308cecf0b24b55916aaf244a28a9e23069/chromium_src/components/password_manager/core/browser/sync/password_sync_bridge.cc)), so the same applies to Brave Sync. Dia's databases are checked the same way; ASSUMPTION: Dia has no password sync (its help says nothing either way).
+
+Things the tool can't see:
+
+- Turning sync off keeps the local logins and deletes only the sync records (`ApplyDisableSyncChanges`). A profile that synced once and no longer does is marked `file`, and copies may still sit on the sync server.
+- ASSUMPTION: the checklist's `open -na "<browser>" --args --profile-directory=... chrome://password-manager/passwords` command opens that profile's password manager; if it doesn't, open the profile's Settings and search for Passwords.
 
 ## Tests
 

@@ -132,7 +132,7 @@ def op(args, account, stdin=None):
     return p.returncode == 0, p.stdout, (err[-1] if err else f"exit {p.returncode}")
 
 
-def write_plan(path, rows):
+def write_plan(path, rows, fields=PLAN_FIELDS):
     """Write the plan in one step, so an interruption never leaves half a file.
 
     The rows go to a new, uniquely named mode-600 file next to the plan (mkstemp: never an existing file or
@@ -141,7 +141,7 @@ def write_plan(path, rows):
     fd, tmp = tempfile.mkstemp(prefix=".plan-", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
     try:
         with open(fd, "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=PLAN_FIELDS, extrasaction="ignore")
+            w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
             w.writeheader()
             w.writerows(rows)
         os.replace(tmp, path)
