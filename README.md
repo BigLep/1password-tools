@@ -37,6 +37,10 @@ macOS, the 1Password CLI `op` (signed in), and [uv](https://docs.astral.sh/uv/) 
 
 `op`, the macOS keychain and browser profiles are replaced by fakes, so no 1Password account is needed. It needs uv, and zsh for the `opfam` tests. CI runs the same script.
 
+## Contributing and security
+
+Read [AGENTS.md](AGENTS.md) before changing anything: it holds the secret-handling rules, test expectations and commit conventions (Conventional Commits). Report vulnerabilities privately as [SECURITY.md](SECURITY.md) describes.
+
 ## License
 
 [MIT](LICENSE)
