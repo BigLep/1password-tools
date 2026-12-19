@@ -29,7 +29,8 @@ PREFS = {"credentials_enable_service": False, "credentials_enable_autosignin": F
 
 
 def running(process_path):
-    return subprocess.run(["pgrep", "-f", process_path + "$"], capture_output=True).returncode == 0
+    """True if the browser's main executable is running, with or without arguments (helpers have other paths)."""
+    return subprocess.run(["pgrep", "-f", process_path + "( |$)"], capture_output=True).returncode == 0
 
 
 def profiles(browser_dir):
