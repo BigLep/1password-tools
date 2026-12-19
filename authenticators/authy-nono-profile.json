@@ -1,0 +1,30 @@
+{
+  "extends": "default",
+  "meta": {
+    "name": "iauhty-export",
+    "description": "Run iauhty-export with no network or DNS, read-only access to the iPhone backups and the tool, and write access only to the output folder"
+  },
+  "groups": {
+    "exclude": ["system_write_macos", "user_tools"]
+  },
+  "network": {
+    "block": true
+  },
+  "filesystem": {
+    "read": [
+      "/path/to/MobileSync/Backup",
+      "/path/to/iauhty-export"
+    ],
+    "allow": ["/path/to/authy-out"],
+    "allow_file": ["/dev/tty"],
+    "deny": ["/private/var/run/mDNSResponder", "/var/run/mDNSResponder"],
+    "suppress_save_prompt": [
+      "/dev/dtracehelper",
+      "$HOME/Desktop",
+      "$HOME/Documents",
+      "$HOME/Dropbox",
+      "$HOME/Library/CloudStorage",
+      "$HOME/Library/Mobile Documents"
+    ]
+  }
+}
