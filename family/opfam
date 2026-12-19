@@ -18,7 +18,8 @@ PROG="${0:t}"
 
 # The desktop app signs the CLI in as one user per account; turn the integration off for these commands.
 export OP_BIOMETRIC_UNLOCK_ENABLED=false
-unset OP_ACCOUNT
+# Anything that would make op act as someone else: a default account, a service account, a Connect server.
+unset OP_ACCOUNT OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_HOST OP_CONNECT_TOKEN
 
 usage() {
   echo "usage: $PROG add <member> <email> [address] | $PROG signin <member> | $PROG <member> <op args...>" >&2
@@ -32,6 +33,7 @@ quiet() { "$@" 2> >(grep -v 'non-standard location' >&2); }
 [[ $# -ge 1 ]] || usage
 umask 077
 mkdir -p "$CONFIG" "$SESSIONS"
+chmod 700 "$DIR" "$CONFIG" "$SESSIONS"  # also when they already existed with looser modes
 
 case "$1" in
   add)
@@ -46,7 +48,9 @@ case "$1" in
       echo "Sign-in for $member failed; no session saved." >&2
       exit 1
     fi
-    print -r -- "$token" > "$SESSIONS/$member"
+    tmp="$(mktemp "$SESSIONS/.$member.XXXXXX")"  # mode 600; renaming over the old file replaces a symlink, not its target
+    print -r -- "$token" > "$tmp"
+    mv -f "$tmp" "$SESSIONS/$member"
     echo "Saved a session for $member (expires after 30 minutes without use)." >&2
     ;;
   *)
