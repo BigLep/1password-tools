@@ -38,6 +38,8 @@ Edit the `action` column of PLAN.csv before applying:
   create  create a new login (title from the issuer) holding just the code,
           tagged with the export's source ("LastPass Authenticator" or "Authy")
   skip    do nothing
+apply marks each row it writes as "done" in PLAN.csv as it goes, so it is safe
+to rerun after a failure or an interruption.
 Fill the optional `account` column to send a row to a different 1Password
 account than --account (for example a work account).
 """
@@ -48,9 +50,11 @@ import csv
 import getpass
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import warnings
 from urllib.parse import quote, urlparse
 
 DEFAULT_ACCOUNT = "my.1password.com"
@@ -59,18 +63,29 @@ LASTPASS_TAG = "LastPass Authenticator"
 AEGIS_TAG = "Authy"  # the only Aegis vaults this is used for come from iauhty-export
 AEGIS_PASSWORD_SLOT = 1
 PLAN_FIELDS = ["account_id", "issuer", "username", "action", "item_id", "item_title", "item_vault", "note", "account"]
+ACTIONS = ("add", "create", "skip", "done")
 
 
 def op(args, account):
-    """Run `op`, never echoing its stdout. Returns (ok, stdout, short_error)."""
-    p = subprocess.run(["op", *args, "--account", account], capture_output=True, text=True)
+    """Run `op`, never echoing its stdout. Returns (ok, stdout, short_error).
+
+    stdin is empty: `op item edit` reads a piped stdin as an item template, which replaces the item.
+    The error has any otpauth URI blanked out, in case `op` echoes the field it was given.
+    """
+    p = subprocess.run(["op", *args, "--account", account], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     err = (p.stderr or "").strip().splitlines()
-    return p.returncode == 0, p.stdout, (err[-1] if err else f"exit {p.returncode}")
+    err = err[-1] if err else f"exit {p.returncode}"
+    return p.returncode == 0, p.stdout, re.sub(r"otpauth://\S+", "otpauth://<hidden>", err)
 
 
 def ask_password(prompt):
-    """Read a password from the terminal without echo. Replaced by a fake in tests."""
-    return getpass.getpass(prompt)
+    """Read a password from the terminal without echo, or stop if hidden input isn't possible. Faked in tests."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt)
+        except getpass.GetPassWarning:
+            sys.exit("Can't read a password without echoing it here (no terminal); run this in a terminal.")
 
 
 def load_export(path):
@@ -161,12 +176,15 @@ def load_aegis(path, vault):
     entries = db.get("entries") if isinstance(db, dict) else None
     if not isinstance(entries, list):
         sys.exit(f"{path}: the Aegis vault has no 'entries' list; unexpected format, stopping.")
-    out = []
+    out, other = [], 0
     for e in entries:
+        if e.get("type") != "totp":
+            other += 1  # HOTP, Steam and other kinds have no 1Password equivalent here
+            continue
         info = e.get("info") or {}
         secret = re.sub(r"\s", "", str(info.get("secret", ""))).upper()
-        if e.get("type") != "totp" or not e.get("uuid") or not secret:
-            sys.exit(f"{path}: an entry is not a TOTP code or lacks uuid/secret; unexpected format, stopping.")
+        if not e.get("uuid") or not secret:
+            sys.exit(f"{path}: a TOTP entry lacks uuid or secret; unexpected format, stopping.")
         issuer, username = split_label((e.get("name") or "").strip(), (e.get("issuer") or "").strip())
         out.append({
             "account_id": str(e["uuid"]),
@@ -178,6 +196,8 @@ def load_aegis(path, vault):
             "period": int(info.get("period") or 30),
             "source": AEGIS_TAG,
         })
+    if other:
+        print(f"Skipped {other} entries that are not TOTP codes (for example HOTP or Steam); move those by hand.")
     return out
 
 
@@ -246,10 +266,7 @@ def cmd_plan(args):
             row.update(action="create", note="no matching login")
         rows.append(row)
 
-    with open(args.plan, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=PLAN_FIELDS)
-        w.writeheader()
-        w.writerows(rows)
+    write_plan(args.plan, rows)
     counts = {}
     for r in rows:
         key = "skip (several matches)" if r["note"].startswith("several") else r["action"]
@@ -258,6 +275,16 @@ def cmd_plan(args):
     for k, v in sorted(counts.items()):
         print(f"  {v:4d} {k}")
     print("Review the CSV (fix item_id / action), then run apply.")
+
+
+def write_plan(path, rows):
+    """Write the plan in one step (temporary file, then rename), so an interruption never leaves half a file."""
+    tmp = f"{path}.tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=PLAN_FIELDS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(tmp, path)
 
 
 def otpauth_uri(c):
@@ -280,6 +307,9 @@ def cmd_apply(args):
     codes = {c["account_id"]: c for c in load_export(args.export)}
     with open(args.plan, newline="") as f:
         rows = list(csv.DictReader(f))
+    unknown = sorted({r["action"] for r in rows} - set(ACTIONS))
+    if unknown:
+        sys.exit(f"Unknown action {', '.join(map(repr, unknown))} in the plan; use one of {', '.join(ACTIONS)}.")
     todo = [r for r in rows if r["action"] in ("add", "create")]
     bad = [r for r in todo if r["account_id"] not in codes or (r["action"] == "add" and not r["item_id"])]
     if bad:
@@ -326,10 +356,14 @@ def cmd_apply(args):
         if ok:
             print(f"  OK    {r['action']:6s} {name}")
             done += 1
+            r["action"] = "done"  # saved now, so a rerun after an interruption doesn't write it twice
+            write_plan(args.plan, rows)
         else:
-            print(f"  FAIL  {name}: {err}")
+            print(f"  FAIL  {name}: {err.replace(c['secret'], '<secret>')}")
             failed += 1
     print(f"Done: {done} written, {skipped} skipped (already had a code), {failed} failed.")
+    if failed:
+        sys.exit(1)
 
 
 def main():
