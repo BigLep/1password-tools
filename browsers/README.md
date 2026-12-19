@@ -1,6 +1,6 @@
 # Browser passwords into 1Password
 
-Tools for Chromium browsers on macOS (Chrome, Brave and Dia): copy their saved passwords into 1Password.
+Tools for Chromium browsers on macOS (Chrome, Brave and Dia): copy their saved passwords into 1Password, then stop them saving new ones.
 
 ## browser2op.py: copy saved passwords
 
@@ -17,6 +17,18 @@ uv run browsers/browser2op.py check [PLAN.csv] [--verbose]
 Review the plan before applying: set `action` to `skip` for profiles that belong to someone else, old jobs or test accounts. Where `check` says `DIFFERENT`, the browser copy is often an old password, but not always; decide per site.
 
 The "Login Data" databases are copied before reading, so the browsers can stay open.
+
+## browser-nosave.py: stop the browsers saving passwords
+
+Once 1Password is the password manager, turn off each profile's "Offer to save passwords and passkeys" and auto sign-in, so passwords don't quietly pile up in the browser again:
+
+```
+python3 -I browsers/browser-nosave.py                     show each profile's current setting
+python3 -I browsers/browser-nosave.py --apply             turn saving off in every profile
+python3 -I browsers/browser-nosave.py --apply --skip Work leave a profile alone
+```
+
+Quit the browsers first: they rewrite their Preferences file on exit and would undo the change. Each changed file is backed up next to it as `Preferences.bak-nosave`. Run without `--apply` after reopening to confirm the setting stuck; sync can bring a profile's old setting back.
 
 ## Tests
 
