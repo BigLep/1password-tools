@@ -25,7 +25,8 @@ usage() {
   exit 2
 }
 
-# op warns on every command that the config folder is non-standard; drop that line.
+# op warns on every command that the config folder is non-standard; drop that line. Only for
+# non-interactive commands: grep would hold back op's password prompt, which has no trailing newline.
 quiet() { "$@" 2> >(grep -v 'non-standard location' >&2); }
 
 [[ $# -ge 1 ]] || usage
@@ -35,14 +36,17 @@ mkdir -p "$CONFIG" "$SESSIONS"
 case "$1" in
   add)
     [[ $# -ge 3 && $# -le 4 ]] || usage
-    quiet op --config "$CONFIG" account add --address "${4:-my.1password.com}" --email "$3" --shorthand "$2"
+    op --config "$CONFIG" account add --address "${4:-my.1password.com}" --email "$3" --shorthand "$2"
     echo "Added $2. Next: $PROG signin $2" >&2
     ;;
   signin)
     [[ $# -eq 2 ]] || usage
     member="$2"
-    quiet op --config "$CONFIG" signin --account "$member" --raw > "$SESSIONS/$member.tmp"
-    mv "$SESSIONS/$member.tmp" "$SESSIONS/$member"
+    if ! token="$(op --config "$CONFIG" signin --account "$member" --raw)" || [[ -z "$token" ]]; then
+      echo "Sign-in for $member failed; no session saved." >&2
+      exit 1
+    fi
+    print -r -- "$token" > "$SESSIONS/$member"
     echo "Saved a session for $member (expires after 30 minutes without use)." >&2
     ;;
   *)
