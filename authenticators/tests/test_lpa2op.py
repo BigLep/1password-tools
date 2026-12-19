@@ -215,6 +215,13 @@ class Lpa2opTest(unittest.TestCase):
         self.assertEqual(os.stat(self.plan).st_mode & 0o777, 0o600)
         self.assertEqual(sorted(os.listdir(self.dir.name)), ["export.json", "plan.csv"])  # no temporary file left
 
+    def test_failed_plan_save_keeps_the_old_plan_and_leaves_no_temporary_file(self):
+        Path(self.plan).write_text("reviewed plan")
+        with mock.patch.object(lpa2op.os, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            lpa2op.write_plan(self.plan, [{"account_id": "a1", "action": "done"}])
+        self.assertEqual(Path(self.plan).read_text(), "reviewed plan")
+        self.assertEqual(sorted(os.listdir(self.dir.name)), ["export.json", "plan.csv"])
+
     def test_apply_uses_per_row_account(self):
         self.run_cmd(FakeOp(ITEMS), "plan", self.export, self.plan)
         rows = self.read_plan()

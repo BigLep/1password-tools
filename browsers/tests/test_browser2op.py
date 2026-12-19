@@ -48,14 +48,15 @@ def make_profile(root, prof, logins, fname="Login Data"):
 class FakeRun:
     """Stands in for subprocess.run for `security` (the keychain) and `op`.
 
-    fail_creates: every `item create` fails, echoing the template it was given, as a worst case for leaks.
+    fail_creates: every `item create` fails, echoing the password it was given in the spelling `echo` picks
+    ("raw", "ascii" for JSON with \\u escapes, "unicode" for JSON without), as a worst case for leaks.
     interrupt_after: raise KeyboardInterrupt on the create after this many successful ones.
     """
 
-    def __init__(self, items, op_passwords=None, fail_creates=False, interrupt_after=None):
+    def __init__(self, items, op_passwords=None, fail_creates=False, interrupt_after=None, echo="ascii"):
         self.items, self.creates, self.keychain_reads = items, [], 0
         self.op_passwords = op_passwords or {}
-        self.fail_creates, self.interrupt_after = fail_creates, interrupt_after
+        self.fail_creates, self.interrupt_after, self.echo = fail_creates, interrupt_after, echo
 
     def __call__(self, argv, input=None, stdin=None, capture_output=True, text=True):
         if argv[0] == "security":
@@ -71,7 +72,10 @@ class FakeRun:
                 {"id": argv[3], "fields": [{"purpose": "PASSWORD", "value": pw}]}), stderr="")
         if argv[1:3] == ["item", "create"]:
             if self.fail_creates:
-                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="[ERROR] invalid item: " + input)
+                pw = next(f["value"] for f in json.loads(input)["fields"] if f["id"] == "password")
+                shown = {"raw": pw, "ascii": json.dumps(pw)[1:-1], "unicode": json.dumps(pw, ensure_ascii=False)[1:-1]}
+                self.failed_creates = getattr(self, "failed_creates", 0) + 1
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="[ERROR] bad password: " + shown[self.echo])
             if self.interrupt_after is not None and len(self.creates) >= self.interrupt_after:
                 raise KeyboardInterrupt
             self.creates.append((argv, json.loads(input)))
@@ -263,9 +267,14 @@ class Browser2opTest(unittest.TestCase):
         con.commit()
         con.close()
         self.run_cmd(FakeRun(self.items), "plan", self.plan)
-        out = self.run_cmd(FakeRun(self.items, fail_creates=True), "apply", self.plan, "--yes")
-        for form in (tricky, json.dumps(tricky)[1:-1], json.dumps(tricky, ensure_ascii=False)[1:-1]):
-            self.assertNotIn(form, out)
+        forms = {"raw": tricky, "ascii": json.dumps(tricky)[1:-1], "unicode": json.dumps(tricky, ensure_ascii=False)[1:-1]}
+        self.assertEqual(len(set(forms.values())), 3)
+        for echo, form in forms.items():
+            fake = FakeRun(self.items, fail_creates=True, echo=echo)
+            out = self.run_cmd(fake, "apply", self.plan, "--yes")
+            self.assertEqual(fake.failed_creates, 3, echo)
+            self.assertNotIn(form, out, echo)
+            self.assertIn("bad password: <password>", out, echo)
 
     def test_copy_is_retaken_when_the_browser_writes_meanwhile(self):
         db = self.chrome / "Default" / "Login Data"
@@ -280,8 +289,10 @@ class Browser2opTest(unittest.TestCase):
 
         with mock.patch.object(browser2op.shutil, "copy2", copy_then_write), \
                 mock.patch.object(browser2op.time, "sleep", lambda s: None):
-            browser2op.copy_db(db, self.tmp.name)
+            copy = browser2op.copy_db(db, self.tmp.name)
         self.assertEqual(len(calls), 2)
+        self.assertNotEqual(Path(copy), db)
+        self.assertEqual(Path(copy).read_bytes(), db.read_bytes())  # the retaken copy includes the browser's write
 
     def test_copy_gives_up_while_the_browser_keeps_writing(self):
         db = self.chrome / "Default" / "Login Data"
@@ -296,6 +307,14 @@ class Browser2opTest(unittest.TestCase):
                 mock.patch.object(browser2op.time, "sleep", lambda s: None), self.assertRaises(OSError) as cm:
             browser2op.copy_db(db, self.tmp.name)
         self.assertIn("quit the browser", str(cm.exception))
+
+    def test_failed_plan_save_keeps_the_old_plan_and_leaves_no_temporary_file(self):
+        Path(self.plan).write_text("reviewed plan")
+        before = sorted(os.listdir(self.tmp.name))
+        with mock.patch.object(browser2op.os, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            browser2op.write_plan(self.plan, [{"row": "1", "action": "done"}])
+        self.assertEqual(Path(self.plan).read_text(), "reviewed plan")
+        self.assertEqual(sorted(os.listdir(self.tmp.name)), before)
 
     def test_plan_file_is_private(self):
         Path(self.plan).write_text("old")

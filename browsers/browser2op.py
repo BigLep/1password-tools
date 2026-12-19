@@ -301,7 +301,7 @@ def cmd_apply(args):
             if ok:
                 print(f"  OK    {label}")
                 done += 1
-                r["action"] = "done"  # saved now, so a rerun after an interruption doesn't create it twice
+                r["action"] = "done"  # saved now, so a rerun skips it (only a stop between op and this save is missed)
                 write_plan(args.plan, all_rows)
             else:
                 print(f"  FAIL  {label}: {err}")

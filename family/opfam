@@ -1,71 +1,98 @@
 #!/bin/zsh
 # Run the 1Password CLI as another member of the same 1Password account (for example a family member).
 #
-#   opfam add <member> <email> [address]   add their account (asks for their Secret Key and password)
-#   opfam signin <member>                  sign in and save a session token (asks for their password)
+#   opfam add <member> <email> <secret-key-ref> [address]
+#                                          add a member; their Secret Key is read from your own 1Password
+#                                          (secret-key-ref is an op:// reference, e.g. op://Private/<item>/Secret Key),
+#                                          and op asks for their password
+#   opfam signin <member>                  sign in and save a session token (op asks for their password)
 #   opfam <member> <op args>               run op as that member, e.g. opfam alex vault list
-#   opfam teardown                         sign everyone out and delete everything opfam stored
+#   opfam teardown                         sign everyone out and delete what opfam stored
 #
-# <member> is a short name you choose (the op account shorthand). The desktop app's CLI integration is turned
-# off for these commands, and they use their own config folder, so your own `op` setup is untouched.
-# Config and tokens live in $OP_FAMILY_DIR (default ~/.config/op-family). op keeps each added member's
-# Secret Key there in plain text, so add members when you start and run teardown when you finish.
-# See README.md next to this file.
+# <member> is a short name you choose (the op account shorthand). The member commands turn the desktop app's
+# CLI integration off and use their own config folder, so your own `op` setup is untouched. Config and tokens
+# live in $OP_FAMILY_DIR (default ~/.config/op-family); op keeps each added member's Secret Key there in plain
+# text, so add members when you start and run teardown when you finish. See README.md next to this file.
 
 set -euo pipefail
 
 DIR="${OP_FAMILY_DIR:-$HOME/.config/op-family}"
 CONFIG="$DIR/config"
 SESSIONS="$DIR/sessions"
+MARKER="$DIR/.opfam"  # marks a folder opfam created; teardown deletes nothing without it
 PROG="${0:t}"
 
-# The desktop app signs the CLI in as one user per account; turn the integration off for these commands.
+usage() {
+  echo "usage: $PROG add <member> <email> <secret-key-ref> [address] | $PROG signin <member>" \
+    "| $PROG <member> <op args...> | $PROG teardown" >&2
+  exit 2
+}
+
+[[ $# -ge 1 ]] || usage
+umask 077
+
+# Read the member's Secret Key from your own 1Password before switching op into member mode below: this uses
+# your normal op setup (the desktop app integration, so Touch ID). It stays in this process and goes to
+# `op account add` in OP_SECRET_KEY, never on a command line.
+if [[ "$1" == add ]]; then
+  [[ $# -ge 4 && $# -le 5 ]] || usage
+  secret_key="$(op read --no-newline -- "$4" </dev/null)" || { echo "Could not read $4 from your 1Password." >&2; exit 1; }
+  [[ -n "$secret_key" ]] || { echo "$4 is empty." >&2; exit 1; }
+fi
+
+# The desktop app signs the CLI in as one user per account; turn the integration off for member commands.
 export OP_BIOMETRIC_UNLOCK_ENABLED=false
 # Anything that would make op act as someone else: a default account, a service account, a Connect server.
 unset OP_ACCOUNT OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_HOST OP_CONNECT_TOKEN
 unset -m 'OP_SESSION*'
 
-usage() {
-  echo "usage: $PROG add <member> <email> [address] | $PROG signin <member> | $PROG <member> <op args...> | $PROG teardown" >&2
-  exit 2
-}
-
 # op warns on every command that the config folder is non-standard; drop that line. Only for
 # non-interactive commands: grep would hold back op's password prompt, which has no trailing newline.
 quiet() { "$@" 2> >(grep -v 'non-standard location' >&2); }
 
-[[ $# -ge 1 ]] || usage
-
 if [[ "$1" == teardown ]]; then
-  # Always delete the local secrets, even when a sign-out fails: the Secret Keys on disk are the bigger risk.
-  # Only the two folders opfam creates are removed, so a mistaken OP_FAMILY_DIR can't delete anything else.
+  # Delete the local secrets even when a sign-out fails: the Secret Keys on disk are the bigger risk. Only the
+  # files opfam and op put there are deleted, one by one, and only in a folder carrying opfam's marker.
   [[ $# -eq 1 ]] || usage
-  failed=()
-  if [[ -d "$SESSIONS" ]]; then
-    for token_file in "$SESSIONS"/*(N); do
-      member="${token_file:t}"
-      OP_SESSION="$(<"$token_file")" quiet op --config "$CONFIG" signout --account "$member" || failed+=("$member")
-    done
+  if [[ ! -e "$DIR" ]]; then
+    echo "Nothing to tear down: $DIR does not exist." >&2
+    exit 0
   fi
-  rm -rf -- "$CONFIG" "$SESSIONS"
-  rmdir -- "$DIR" 2>/dev/null || true  # only if nothing else is in it
-  if (( ${#failed} )); then
-    echo "Deleted the accounts, Secret Keys and session tokens, but signing out failed for: ${failed[*]}." >&2
-    echo "Those sessions stay valid until they have gone 30 minutes without use." >&2
+  if [[ ! -f "$MARKER" ]]; then
+    echo "Refusing: $DIR has no ${MARKER:t} file, so opfam did not create it. Check OP_FAMILY_DIR." >&2
     exit 1
   fi
+  failed=()
+  for token_file in "$SESSIONS"/*(N); do
+    member="${token_file:t}"
+    OP_SESSION="$(<"$token_file")" quiet op --config "$CONFIG" signout --account "$member" || failed+=("$member")
+  done
+  rm -f -- "$SESSIONS"/*(N) "$SESSIONS"/.*(N) "$CONFIG/config" "$MARKER"
+  rmdir -- "$SESSIONS" "$CONFIG" "$DIR" 2>/dev/null || true
+  if [[ -e "$DIR" ]]; then
+    echo "Left $DIR in place: it still holds files opfam doesn't know. Check them and delete them yourself:" >&2
+    find "$DIR" -mindepth 1 >&2
+  fi
+  if (( ${#failed} )); then
+    echo "Deleted the accounts, Secret Keys and session tokens, but op could not sign out: ${failed[*]}." >&2
+    echo "If their sessions had already expired there was nothing to sign out; otherwise those sessions stay" \
+      "valid until they have gone 30 minutes without use." >&2
+    exit 1
+  fi
+  [[ -e "$DIR" ]] && exit 1
   echo "Signed everyone out and deleted the accounts, Secret Keys and session tokens." >&2
   exit 0
 fi
 
-umask 077
 mkdir -p "$CONFIG" "$SESSIONS"
+touch "$MARKER"
 chmod 700 "$DIR" "$CONFIG" "$SESSIONS"  # also when they already existed with looser modes
 
 case "$1" in
   add)
-    [[ $# -ge 3 && $# -le 4 ]] || usage
-    op --config "$CONFIG" account add --address "${4:-my.1password.com}" --email "$3" --shorthand "$2"
+    OP_SECRET_KEY="$secret_key" op --config "$CONFIG" account add --address "${5:-my.1password.com}" \
+      --email "$3" --shorthand "$2"
+    unset secret_key
     echo "Added $2. Next: $PROG signin $2" >&2
     ;;
   signin)

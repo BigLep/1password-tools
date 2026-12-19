@@ -16,13 +16,18 @@ OPFAM = Path(__file__).resolve().parent.parent / "opfam"
 FAKE_OP = r"""#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
-keys = ("OP_BIOMETRIC_UNLOCK_ENABLED", "OP_ACCOUNT", "OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_HOST", "OP_CONNECT_TOKEN")
+keys = ("OP_BIOMETRIC_UNLOCK_ENABLED", "OP_ACCOUNT", "OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_HOST", "OP_CONNECT_TOKEN",
+        "OP_SECRET_KEY")
 env = {k: v for k, v in os.environ.items() if k in keys or k.startswith("OP_SESSION")}
 with open(os.environ["FAKE_OP_LOG"], "a") as f:
     f.write(json.dumps({"argv": args, "env": env}) + "\n")
 mode = os.environ.get("FAKE_OP_MODE", "ok")
 member = args[args.index("--account") + 1] if "--account" in args else ""
-if "signin" in args:
+if args[:1] == ["read"]:
+    if mode == "read-fail":
+        sys.exit("[ERROR] not found")
+    print("A3-FAKE-SECRET-KEY", end="")
+elif "signin" in args:
     if mode == "fail":
         sys.exit("[ERROR] sign-in failed")
     if mode != "empty":
@@ -133,16 +138,45 @@ class OpfamTest(unittest.TestCase):
         self.opfam("signin", "sam")
         r = self.opfam("teardown", mode="fail-signout")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("signing out failed for: sam", r.stderr)
+        self.assertIn("could not sign out: sam", r.stderr)
         self.assertNotIn("Signed everyone out", r.stderr)
         self.assertFalse(self.dir.exists())
 
     def test_teardown_deletes_only_what_opfam_created(self):
         self.opfam("signin", "alex")
+        (self.dir / "config" / "config").write_text("{}")
         (self.dir / "notes.txt").write_text("not opfam's")
         r = self.opfam("teardown")
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("notes.txt", r.stderr)
         self.assertEqual(os.listdir(self.dir), ["notes.txt"])
+
+    def test_teardown_refuses_a_folder_opfam_did_not_create(self):
+        self.dir.mkdir()
+        (self.dir / "config").mkdir()
+        (self.dir / "config" / "config").write_text("someone else's")
+        r = self.opfam("teardown")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Refusing", r.stderr)
+        self.assertEqual((self.dir / "config" / "config").read_text(), "someone else's")
+
+    def test_add_reads_the_secret_key_from_your_own_1password(self):
+        r = self.opfam("add", "alex", "alex@example.com", "op://Private/Alex 1Password/Secret Key")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        read, add = self.calls()
+        self.assertEqual(read["argv"], ["read", "--no-newline", "--", "op://Private/Alex 1Password/Secret Key"])
+        self.assertNotIn("OP_BIOMETRIC_UNLOCK_ENABLED", read["env"])  # your own op setup, with Touch ID
+        self.assertEqual(add["argv"], ["--config", str(self.dir / "config"), "account", "add", "--address",
+                                       "my.1password.com", "--email", "alex@example.com", "--shorthand", "alex"])
+        self.assertEqual(add["env"].get("OP_SECRET_KEY"), "A3-FAKE-SECRET-KEY")
+        self.assertNotIn("A3-FAKE-SECRET-KEY", r.stdout + r.stderr)
+
+    def test_add_stops_when_the_secret_key_cannot_be_read(self):
+        r = self.opfam("add", "alex", "alex@example.com", "op://Private/missing/Secret Key", mode="read-fail")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Could not read", r.stderr)
+        self.assertEqual([c["argv"][0] for c in self.calls()], ["read"])
+        self.assertFalse(self.dir.exists())
 
     def test_teardown_with_nothing_stored(self):
         r = self.opfam("teardown")
@@ -151,7 +185,7 @@ class OpfamTest(unittest.TestCase):
 
     def test_usage(self):
         self.assertEqual(self.opfam().returncode, 2)
-        self.assertEqual(self.opfam("add", "alex").returncode, 2)
+        self.assertEqual(self.opfam("add", "alex", "alex@example.com").returncode, 2)
 
 
 if __name__ == "__main__":

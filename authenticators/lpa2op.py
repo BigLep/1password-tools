@@ -38,8 +38,10 @@ Edit the `action` column of PLAN.csv before applying:
   create  create a new login (title from the issuer) holding just the code,
           tagged with the export's source ("LastPass Authenticator" or "Authy")
   skip    do nothing
-apply marks each row it writes as "done" in PLAN.csv as it goes, so it is safe
-to rerun after a failure or an interruption.
+apply marks each row it writes as "done" in PLAN.csv as it goes, so a rerun
+skips every row recorded as done. If apply stops (or saving the CSV fails)
+just after 1Password accepted a row, that row still says add or create:
+check that login in 1Password before rerunning.
 Fill the optional `account` column to send a row to a different 1Password
 account than --account (for example a work account).
 """
@@ -370,7 +372,7 @@ def cmd_apply(args):
         if ok:
             print(f"  OK    {r['action']:6s} {name}")
             done += 1
-            r["action"] = "done"  # saved now, so a rerun after an interruption doesn't write it twice
+            r["action"] = "done"  # saved now, so a rerun skips it (only a stop between op and this save is missed)
             write_plan(args.plan, rows)
         else:
             print(f"  FAIL  {name}: {err.replace(c['secret'], '<secret>')}")
