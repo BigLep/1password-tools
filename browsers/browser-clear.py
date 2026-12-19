@@ -5,7 +5,8 @@ Three steps:
 
   1. plan:   lists every saved login in every profile (site, username, profile; no passwords are read),
              compares them with your 1Password logins and writes a CSV. A login 1Password already has
-             (same site and username) is marked delete; everything else keep.
+             (same site and username) is marked delete; everything else keep, or delete too with
+             --delete-unmatched (apply then lists those by name before asking).
   2. apply:  deletes the reviewed delete rows. In a database that doesn't sync, this tool deletes them
              itself (browser quit, backup first). In one that syncs (Google account, Chrome Sync, Brave
              Sync) it prints a checklist for the browser's own password manager instead, because only a
@@ -13,7 +14,7 @@ Three steps:
   3. verify: rescans and marks the rows that are gone; reports any login that sync brought back.
 
 Usage:
-  python3 -I browsers/browser-clear.py plan   [PLAN.csv] [--browser chrome] [--account ACCOUNT]... [--skip PROFILE]...
+  python3 -I browsers/browser-clear.py plan   [PLAN.csv] [--browser chrome] [--account ACCOUNT]... [--skip PROFILE]... [--delete-unmatched]
   python3 -I browsers/browser-clear.py apply  [PLAN.csv] [--yes]
   python3 -I browsers/browser-clear.py verify [PLAN.csv]
 
@@ -48,6 +49,7 @@ PLAN_FIELDS = ["row", "browser", "profile_dir", "profile_name", "store", "synced
                "action", "how", "note", "op_item_id", "op_account"]
 ACTIONS = ("delete", "keep", "done")
 HOWS = ("file", "browser")
+UNMATCHED = "NOT in 1Password"
 LOGINS_QUERY = ("select id, origin_url, signon_realm, username_value from logins "
                 "where blacklisted_by_user = 0 and length(password_value) > 0")
 
@@ -122,16 +124,18 @@ def cmd_plan(args):
         for n, r in enumerate(scan(tmp, wanted), 1):
             r["row"] = str(n)
             hit = have.get(key_of(r))
+            how = "file" if r["synced"] == "no" else "browser"
             if r["profile_name"] in skip or r["profile_dir"] in skip:
                 r.update(action="keep", note="--skip")
-            elif r["url"].startswith("android://"):
-                r.update(action="keep", note="Android app login")
-            elif hit:
+            elif hit and not r["url"].startswith("android://"):
                 item, account = hit
-                r.update(action="delete", how="file" if r["synced"] == "no" else "browser",
-                         note=f"in 1Password: {item['title']}", op_item_id=item["id"], op_account=account)
+                r.update(action="delete", how=how, note=f"in 1Password: {item['title']}", op_item_id=item["id"],
+                         op_account=account)
+            elif args.delete_unmatched:
+                r.update(action="delete", how=how, note=UNMATCHED)
             else:
-                r.update(action="keep", note="not in 1Password")
+                r.update(action="keep", note="Android app login" if r["url"].startswith("android://")
+                         else "not in 1Password")
             rows.append(r)
 
     save(args.plan, rows)
@@ -228,12 +232,15 @@ def checklist(rows):
         info = BROWSERS[b]
         print(f"  {info['label']} / {pname} ({pdir}): open -na \"{info['app']}\" --args "
               f"--profile-directory=\"{pdir}\" {info['scheme']}://password-manager/passwords")
-        logins = {}
+        logins, unmatched = {}, set()
         for r in rs:  # the same login saved under several pages of a site is one line
             k = (b2o.site_key(r["url"]) or r["url"], r["username"] or "(no username)")
             logins[k] = logins.get(k, 0) + 1
+            if not r.get("op_item_id"):
+                unmatched.add(k)
         for (site, user), n in sorted(logins.items()):
-            print(f"    [ ] {site}  {user}" + (f"  ({n} saved)" if n > 1 else ""))
+            print(f"    [ ] {site}  {user}" + (f"  ({n} saved)" if n > 1 else "")
+                  + ("  (NOT in 1Password)" if (site, user) in unmatched else ""))
     print("  (Or open that profile's Settings and search for Passwords.) Delete one login at a time; avoid "
           "'Delete browsing data' and 'Delete all Google Password Manager data', which also delete passkeys.")
 
@@ -251,6 +258,11 @@ def cmd_apply(args):
           "to delete in the browser.")
     if not files and not manual:
         return
+    lost = [r for r in files + manual if not r.get("op_item_id")]
+    if lost:
+        print(f"{len(lost)} of them are NOT in 1Password; deleting them loses them (apart from the backups):")
+        for r in lost:
+            print(f"  NOT IN 1PASSWORD  {label_of(r)}")
     if files and not args.yes and input("Type yes to continue: ").strip().lower() != "yes":
         sys.exit("Stopped; nothing changed.")
 
@@ -332,6 +344,8 @@ def main():
                            help=f"1Password account to compare with (repeatable; default {b2o.DEFAULT_ACCOUNT})")
             p.add_argument("--skip", action="append", default=[], metavar="PROFILE",
                            help="profile name or folder to leave alone (repeatable), for example --skip Work")
+            p.add_argument("--delete-unmatched", action="store_true",
+                           help="also mark logins 1Password doesn't have as delete (apply lists them by name first)")
         if name == "apply":
             p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     args = ap.parse_args()

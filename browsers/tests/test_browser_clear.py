@@ -162,6 +162,29 @@ class BrowserClearTest(unittest.TestCase):
         self.assertEqual(self.op.calls, ["my.1password.com", "work.1password.com"])
         self.assertIn("google-account synced", out)
 
+    def test_delete_unmatched_marks_the_rest_but_not_skipped_profiles(self):
+        self.plan_default()
+        self.run_cmd("plan", self.plan, "--account", "my.1password.com", "--skip", "Family", "--delete-unmatched")
+        rows = self.rows()
+        shop = rows["https://shop.example.net/"]
+        self.assertEqual((shop["action"], shop["how"], shop["note"], shop["op_item_id"]),
+                         ("delete", "file", "NOT in 1Password", ""))
+        self.assertEqual(rows["android://abc@com.example.app/"]["action"], "delete")
+        self.assertEqual(rows["https://work.example.com/"]["how"], "browser")
+        self.assertEqual(rows["https://example.com/"]["action"], "keep")  # --skip still wins
+
+    def test_apply_names_unmatched_logins_before_asking(self):
+        self.run_cmd("plan", self.plan, "--skip", "Family", "--skip", "Work", "--delete-unmatched")
+        before = self.personal.read_bytes()
+        out = self.run_cmd("apply", self.plan, answer="no")
+        self.assertIn("nothing changed", str(self.code))
+        self.assertEqual(self.personal.read_bytes(), before)
+        self.assertIn("2 of them are NOT in 1Password", out)
+        self.assertIn("NOT IN 1PASSWORD  Chrome / Personal: https://shop.example.net/ (alex)", out)
+        self.assertNotIn("NOT IN 1PASSWORD  Chrome / Personal: https://news.example.org/", out)
+        self.run_cmd("apply", self.plan, "--yes")
+        self.assertEqual(users(self.personal), [])
+
     def test_plan_reads_no_passwords(self):
         out = self.plan_default()
         text = Path(self.plan).read_text() + out
