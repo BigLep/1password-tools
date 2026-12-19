@@ -39,7 +39,8 @@ class OpfamTest(unittest.TestCase):
         self.dir = root / "op-family"
         self.log = root / "op.log"
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "OP_FAMILY_DIR": str(self.dir),
-                    "FAKE_OP_LOG": str(self.log), "OP_SERVICE_ACCOUNT_TOKEN": "service-token", "OP_ACCOUNT": "me"}
+                    "FAKE_OP_LOG": str(self.log), "OP_SERVICE_ACCOUNT_TOKEN": "service-token", "OP_ACCOUNT": "me",
+                    "OP_SESSION_SOMEONE": "callers-own-session"}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -95,9 +96,10 @@ class OpfamTest(unittest.TestCase):
         call = self.calls()[-1]
         self.assertEqual(call["argv"][:4], ["--config", str(self.dir / "config"), "--account", "alex"])
         self.assertEqual(call["argv"][-2:], ["vault", "list"])
-        self.assertIn(TOKEN, json.dumps(call))
+        self.assertEqual(call["env"].get("OP_SESSION"), TOKEN)
+        self.assertNotIn(TOKEN, " ".join(call["argv"]))  # argv is visible to every local process
         self.assertEqual(call["env"].get("OP_BIOMETRIC_UNLOCK_ENABLED"), "false")
-        for var in ("OP_ACCOUNT", "OP_SERVICE_ACCOUNT_TOKEN"):
+        for var in ("OP_ACCOUNT", "OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_SOMEONE"):
             self.assertNotIn(var, call["env"])
 
     def test_command_without_a_session_stops(self):

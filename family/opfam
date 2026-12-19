@@ -20,6 +20,7 @@ PROG="${0:t}"
 export OP_BIOMETRIC_UNLOCK_ENABLED=false
 # Anything that would make op act as someone else: a default account, a service account, a Connect server.
 unset OP_ACCOUNT OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_HOST OP_CONNECT_TOKEN
+unset -m 'OP_SESSION*'
 
 usage() {
   echo "usage: $PROG add <member> <email> [address] | $PROG signin <member> | $PROG <member> <op args...>" >&2
@@ -61,6 +62,8 @@ case "$1" in
       echo "No session for $member. Run '$PROG signin $member' in your own terminal." >&2
       exit 1
     fi
-    quiet op --config "$CONFIG" --account "$member" --session "$(<"$token_file")" "$@"
+    # The token goes in the environment, not on the command line, where any local process could read it with ps.
+    export OP_SESSION="$(<"$token_file")"
+    quiet op --config "$CONFIG" --account "$member" "$@"
     ;;
 esac
