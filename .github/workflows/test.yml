@@ -14,7 +14,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10
-      - name: authenticators
-        run: uv run --no-project --python 3.12 --with cryptography python -I -m unittest discover -s authenticators/tests -v
-      - name: browsers
-        run: uv run --no-project --python 3.12 --with cryptography python -I -m unittest discover -s browsers/tests -v
+      - name: Install zsh (for the opfam tests)
+        run: sudo apt-get update && sudo apt-get install -y zsh
+      - run: ./test.sh
