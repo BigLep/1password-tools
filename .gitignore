@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+
+# Exports, plans and reports hold private data (and exports hold secrets). Keep them out of git.
+authy-out/
+*.csv
