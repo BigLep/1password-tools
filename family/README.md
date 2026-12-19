@@ -10,22 +10,34 @@ Cleaning up a family's passwords means reading more than your own vaults: each m
 
 `opfam` wraps those two settings, names each member by a shorthand, and keeps a session token per member so a script or an agent can run `op` as them without ever handling their password. It also unsets `OP_ACCOUNT`, `OP_SERVICE_ACCOUNT_TOKEN` and `OP_CONNECT_*` for its commands, so it never silently acts as someone else.
 
-**A session token is as good as the member's sign-in until it expires.** Whoever can read `sessions/<member>`, or runs `opfam <member> ...`, can read every secret in that member's vaults (`item get --format json` included). An agent you let run `opfam` therefore has that access; keep its other permissions tight (see the warning in the [top-level README](../README.md)).
+## Use it one working session at a time
 
-## Setup, once per member
-
-Run these in your own terminal; they ask for the member's Secret Key and password:
+Nothing `opfam` stores is meant to outlive the session you need it for. Start each session by adding the members you need, and end it with `teardown`. Run the `add` and `signin` lines in your own terminal; they ask for the member's Secret Key and password, which you look up yourself (for example in their Emergency Kit, or the item you keep it in):
 
 ```
 family/opfam add alex alex@example.com            # optional third argument: sign-in address (default my.1password.com)
 family/opfam signin alex
 family/opfam alex vault list
+...
+family/opfam teardown                             # sign everyone out and delete everything opfam stored
 ```
 
-Config and tokens live in `~/.config/op-family` (override with `OP_FAMILY_DIR`), with folders mode 700 and files mode 600:
+## What is stored, where, and for how long
 
-- `config/`: the `op` config holding the manually added accounts. It holds no passwords, but `op` stores each member's **Secret Key in plain text** there (observed with `op` 2.43), protected only by the file's mode. Anything running as you, an agent included, can read it, so tear this folder down when you are done.
-- `sessions/<member>`: the member's current session token. `opfam` resets these modes on every run and replaces the token file by renaming, so a symlink placed there can't redirect it.
+Everything lives in `~/.config/op-family` (override with `OP_FAMILY_DIR`). `opfam` creates it with mode 700, resets that on every run, and `teardown` deletes it.
+
+| What | Where | Who can read it | Until |
+|---|---|---|---|
+| Each added member's account details and **Secret Key, in plain text** (written by `op account add`; observed with `op` 2.43) | `config/config`, mode 600 | Anything running as your macOS user, an agent included | `teardown` |
+| Each member's session token | `sessions/<member>`, mode 600, replaced by renaming so a symlink there can't redirect it | Same | `teardown`; the token itself stops working after 30 minutes without use, and each command resets that clock |
+| Their passwords | Nowhere: you type them at `signin` | | |
+
+How the token is used: each `opfam <member> ...` command reads `sessions/<member>` and passes it to `op` in the `OP_SESSION` environment variable, never on the command line, where every local process could read it with `ps`. ASSUMPTION: `op` reads `OP_SESSION` as its documentation says ([sign in manually](https://www.1password.dev/cli/sign-in-manually/)); this has not yet been run against a live session.
+
+What that means:
+
+- **The Secret Key is one of the two factors protecting the member's account.** With it on disk, anyone who also learns their password can sign in from anywhere. Keep it there only while you work, and never in a synced or backed-up folder you don't control. Time Machine will copy it if a backup runs during a session.
+- **A session token is as good as the member's sign-in until it expires.** Whoever can read `sessions/<member>`, or runs `opfam <member> ...`, can read every secret in that member's vaults (`item get --format json` included). An agent you let run `opfam` has that access; keep its other permissions tight (see the warning in the [top-level README](../README.md)).
 
 ## Day to day
 
@@ -35,16 +47,7 @@ family/opfam alex item list --vault <vault ID> --format json
 
 Every member's own vault is called `Private`, so pass vault IDs (from `vault list`), not names.
 
-Session tokens expire after 30 minutes without use; each command resets that clock. When a command fails with "no active session found", rerun `family/opfam signin <member>` in your own terminal. With an agent, that is the agent's cue to stop and ask you: only you type the member's password.
-
-## Tearing down
-
-When you are done, sign each member out and delete the folder:
-
-```
-family/opfam alex signout
-rm -r ~/.config/op-family
-```
+When a command fails with "no active session found", rerun `family/opfam signin <member>` in your own terminal. With an agent, that is the agent's cue to stop and ask you: only you type the member's password.
 
 ## Notes
 

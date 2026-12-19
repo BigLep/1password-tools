@@ -1,13 +1,16 @@
 #!/bin/zsh
 # Run the 1Password CLI as another member of the same 1Password account (for example a family member).
 #
-#   opfam add <member> <email> [address]   once per member: add their account (asks for their Secret Key and password)
+#   opfam add <member> <email> [address]   add their account (asks for their Secret Key and password)
 #   opfam signin <member>                  sign in and save a session token (asks for their password)
 #   opfam <member> <op args>               run op as that member, e.g. opfam alex vault list
+#   opfam teardown                         sign everyone out and delete everything opfam stored
 #
 # <member> is a short name you choose (the op account shorthand). The desktop app's CLI integration is turned
 # off for these commands, and they use their own config folder, so your own `op` setup is untouched.
-# Config and tokens live in $OP_FAMILY_DIR (default ~/.config/op-family). See README.md next to this file.
+# Config and tokens live in $OP_FAMILY_DIR (default ~/.config/op-family). op keeps each added member's
+# Secret Key there in plain text, so add members when you start and run teardown when you finish.
+# See README.md next to this file.
 
 set -euo pipefail
 
@@ -23,7 +26,7 @@ unset OP_ACCOUNT OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_HOST OP_CONNECT_TOKEN
 unset -m 'OP_SESSION*'
 
 usage() {
-  echo "usage: $PROG add <member> <email> [address] | $PROG signin <member> | $PROG <member> <op args...>" >&2
+  echo "usage: $PROG add <member> <email> [address] | $PROG signin <member> | $PROG <member> <op args...> | $PROG teardown" >&2
   exit 2
 }
 
@@ -32,6 +35,19 @@ usage() {
 quiet() { "$@" 2> >(grep -v 'non-standard location' >&2); }
 
 [[ $# -ge 1 ]] || usage
+
+if [[ "$1" == teardown ]]; then
+  [[ $# -eq 1 ]] || usage
+  if [[ -d "$SESSIONS" ]]; then
+    for token_file in "$SESSIONS"/*(N); do
+      OP_SESSION="$(<"$token_file")" quiet op --config "$CONFIG" signout --account "${token_file:t}" || true
+    done
+  fi
+  rm -rf -- "$DIR"
+  echo "Signed out and deleted $DIR (the accounts, their Secret Keys and the session tokens)." >&2
+  exit 0
+fi
+
 umask 077
 mkdir -p "$CONFIG" "$SESSIONS"
 chmod 700 "$DIR" "$CONFIG" "$SESSIONS"  # also when they already existed with looser modes
@@ -45,6 +61,7 @@ case "$1" in
   signin)
     [[ $# -eq 2 ]] || usage
     member="$2"
+    echo "Signing in as $member; op will ask for their password." >&2
     if ! token="$(op --config "$CONFIG" signin --account "$member" --raw)" || [[ -z "$token" ]]; then
       echo "Sign-in for $member failed; no session saved." >&2
       exit 1

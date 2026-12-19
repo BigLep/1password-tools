@@ -108,6 +108,22 @@ class OpfamTest(unittest.TestCase):
         self.assertIn("Run 'opfam signin alex'", r.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_teardown_signs_out_and_deletes_everything(self):
+        self.opfam("signin", "alex")
+        self.opfam("signin", "sam")
+        r = self.opfam("teardown")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.dir.exists())
+        signouts = [c for c in self.calls() if "signout" in c["argv"]]
+        self.assertEqual(sorted(c["argv"][-1] for c in signouts), ["alex", "sam"])
+        for c in signouts:
+            self.assertEqual(c["env"].get("OP_SESSION"), TOKEN)
+
+    def test_teardown_with_nothing_stored(self):
+        r = self.opfam("teardown")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.dir.exists())
+
     def test_usage(self):
         self.assertEqual(self.opfam().returncode, 2)
         self.assertEqual(self.opfam("add", "alex").returncode, 2)
