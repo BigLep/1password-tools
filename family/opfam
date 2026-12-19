@@ -1,0 +1,58 @@
+#!/bin/zsh
+# Run the 1Password CLI as another member of the same 1Password account (for example a family member).
+#
+#   opfam add <member> <email> [address]   once per member: add their account (asks for their Secret Key and password)
+#   opfam signin <member>                  sign in and save a session token (asks for their password)
+#   opfam <member> <op args>               run op as that member, e.g. opfam alex vault list
+#
+# <member> is a short name you choose (the op account shorthand). The desktop app's CLI integration is turned
+# off for these commands, and they use their own config folder, so your own `op` setup is untouched.
+# Config and tokens live in $OP_FAMILY_DIR (default ~/.config/op-family). See README.md next to this file.
+
+set -euo pipefail
+
+DIR="${OP_FAMILY_DIR:-$HOME/.config/op-family}"
+CONFIG="$DIR/config"
+SESSIONS="$DIR/sessions"
+PROG="${0:t}"
+
+# The desktop app signs the CLI in as one user per account; turn the integration off for these commands.
+export OP_BIOMETRIC_UNLOCK_ENABLED=false
+unset OP_ACCOUNT
+
+usage() {
+  echo "usage: $PROG add <member> <email> [address] | $PROG signin <member> | $PROG <member> <op args...>" >&2
+  exit 2
+}
+
+# op warns on every command that the config folder is non-standard; drop that line.
+quiet() { "$@" 2> >(grep -v 'non-standard location' >&2); }
+
+[[ $# -ge 1 ]] || usage
+umask 077
+mkdir -p "$CONFIG" "$SESSIONS"
+
+case "$1" in
+  add)
+    [[ $# -ge 3 && $# -le 4 ]] || usage
+    quiet op --config "$CONFIG" account add --address "${4:-my.1password.com}" --email "$3" --shorthand "$2"
+    echo "Added $2. Next: $PROG signin $2" >&2
+    ;;
+  signin)
+    [[ $# -eq 2 ]] || usage
+    member="$2"
+    quiet op --config "$CONFIG" signin --account "$member" --raw > "$SESSIONS/$member.tmp"
+    mv "$SESSIONS/$member.tmp" "$SESSIONS/$member"
+    echo "Saved a session for $member (expires after 30 minutes without use)." >&2
+    ;;
+  *)
+    [[ $# -ge 2 ]] || usage
+    member="$1"; shift
+    token_file="$SESSIONS/$member"
+    if [[ ! -s "$token_file" ]]; then
+      echo "No session for $member. Run '$PROG signin $member' in your own terminal." >&2
+      exit 1
+    fi
+    quiet op --config "$CONFIG" --account "$member" --session "$(<"$token_file")" "$@"
+    ;;
+esac
