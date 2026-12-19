@@ -30,7 +30,7 @@ What I learned about `op` (version 2.43, December 2026) while sorting and de-dup
 - `op item delete` sends an item to Recently Deleted for 30 days; `op item delete --archive` moves it to the Archive. Prefer archiving for anything a script decided.
 - Prefer moving items between vaults in the app. A moved item gets a new ID, so re-list before acting on IDs saved earlier.
 - `op item move <id> --current-vault <id> --destination-vault <id>` works, and the moved item kept its title and tags (observed). ASSUMPTION, not checked against the docs: it may drop edit history and may not carry a passkey, so use it only for items you know have none.
-- By default 1Password suggests a login anywhere on the website's registrable domain, so `amazon.com` shopping logins show up on `signin.aws.amazon.com` and the other way round. To keep them apart, set each website to "Only fill on this exact host" in the app ([1Password docs](https://support.1password.com/autofill-behavior/)); `op` output doesn't show that setting.
+- By default 1Password suggests a login anywhere on the website's registrable domain, so `amazon.com` shopping logins show up on `signin.aws.amazon.com` and the other way round. To keep them apart, set each website to "Only fill on this exact host" in the app ([1Password docs](https://support.1password.com/autofill-behavior/)); `op` output doesn't show that setting. iOS keyboard AutoFill ignores it.
 
 ## Finding duplicates
 
