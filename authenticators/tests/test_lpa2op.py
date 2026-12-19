@@ -72,11 +72,12 @@ class FakeOp:
     as a worst case for leaking the secret it carried.
     """
 
-    def __init__(self, items, existing_otp=(), unreadable=(), fail_writes=False):
+    def __init__(self, items, existing_otp=(), unreadable=(), fail_writes=False, interrupt_after=None):
         self.items = items
         self.existing_otp = set(existing_otp)
         self.unreadable = set(unreadable)
         self.fail_writes = fail_writes
+        self.interrupt_after = interrupt_after  # raise KeyboardInterrupt on the write after this many
         self.calls = []
 
     def __call__(self, argv, stdin=None, capture_output=True, text=True):
@@ -91,6 +92,8 @@ class FakeOp:
                 return subprocess.CompletedProcess(argv, 1, stdout="", stderr="[ERROR] item not found")
             fields = [{"type": "OTP", "value": "x"}] if args[2] in self.existing_otp else [{"type": "STRING"}]
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"id": args[2], "fields": fields}), stderr="")
+        if self.interrupt_after is not None and len(self.writes()) > self.interrupt_after:
+            raise KeyboardInterrupt
         if self.fail_writes:
             return subprocess.CompletedProcess(argv, 1, stdout="", stderr="[ERROR] could not save: " + " ".join(argv))
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
@@ -178,6 +181,39 @@ class Lpa2opTest(unittest.TestCase):
         fake = FakeOp(ITEMS, existing_otp={"ex"})
         self.run_cmd(fake, "apply", self.export, self.plan, "--yes")
         self.assertEqual(fake.writes(), [])
+
+    def test_interrupted_run_keeps_finished_rows_done(self):
+        self.run_cmd(FakeOp(ITEMS), "plan", self.export, self.plan)
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_cmd(FakeOp(ITEMS, existing_otp={"ex"}, interrupt_after=1), "apply", self.export, self.plan, "--yes")
+        self.assertEqual({k: r["action"] for k, r in self.read_plan().items()},
+                         {"a1": "done", "a2": "add", "a3": "create", "a4": "skip"})
+        fake = FakeOp(ITEMS, existing_otp={"ex"})
+        self.run_cmd(fake, "apply", self.export, self.plan, "--yes")
+        self.assertEqual(fake.writes(), [NOWHERE_CREATE])
+
+    def test_only_applies_one_row_and_marks_it_in_the_real_plan(self):
+        self.run_cmd(FakeOp(ITEMS), "plan", self.export, self.plan)
+        fake = FakeOp(ITEMS)
+        self.run_cmd(fake, "apply", self.export, self.plan, "--yes", "--only", "a3")
+        self.assertEqual(fake.writes(), [NOWHERE_CREATE])
+        fake = FakeOp(ITEMS, existing_otp={"ex"})
+        self.run_cmd(fake, "apply", self.export, self.plan, "--yes")
+        self.assertEqual([c[2] for c in fake.writes()], ["edit"])  # the create is not repeated
+
+    def test_only_refuses_an_unknown_row(self):
+        self.run_cmd(FakeOp(ITEMS), "plan", self.export, self.plan)
+        fake = FakeOp(ITEMS)
+        out, code = self.run_cmd(fake, "apply", self.export, self.plan, "--yes", "--only", "a4")
+        self.assertIn("a4", str(code))
+        self.assertEqual(fake.writes(), [])
+
+    def test_plan_file_is_private_even_if_it_existed(self):
+        Path(self.plan).write_text("old")
+        os.chmod(self.plan, 0o644)
+        self.run_cmd(FakeOp(ITEMS), "plan", self.export, self.plan)
+        self.assertEqual(os.stat(self.plan).st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(os.listdir(self.dir.name)), ["export.json", "plan.csv"])  # no temporary file left
 
     def test_apply_uses_per_row_account(self):
         self.run_cmd(FakeOp(ITEMS), "plan", self.export, self.plan)

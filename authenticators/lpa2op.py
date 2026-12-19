@@ -27,7 +27,7 @@ computer (for example via `ps`) while that one `op` call runs.
 
 Usage:
   uv run lpa2op.py plan  EXPORT.json PLAN.csv [--account ACCOUNT]
-  uv run lpa2op.py apply EXPORT.json PLAN.csv [--account ACCOUNT] [--vault Private] [--yes]
+  uv run lpa2op.py apply EXPORT.json PLAN.csv [--account ACCOUNT] [--vault Private] [--yes] [--only ACCOUNT_ID]
 (`python3 -I lpa2op.py ...` also works for LastPass exports.)
 
 ACCOUNT is a sign-in address, email or ID from `op account list`
@@ -54,6 +54,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import warnings
 from urllib.parse import quote, urlparse
 
@@ -278,13 +279,21 @@ def cmd_plan(args):
 
 
 def write_plan(path, rows):
-    """Write the plan in one step (temporary file, then rename), so an interruption never leaves half a file."""
-    tmp = f"{path}.tmp"
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=PLAN_FIELDS, extrasaction="ignore")
-        w.writeheader()
-        w.writerows(rows)
-    os.replace(tmp, path)
+    """Write the plan in one step, so an interruption never leaves half a file.
+
+    The rows go to a new, uniquely named mode-600 file next to the plan (mkstemp: never an existing file or
+    symlink), which then replaces the plan.
+    """
+    fd, tmp = tempfile.mkstemp(prefix=".plan-", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with open(fd, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=PLAN_FIELDS, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def otpauth_uri(c):
@@ -311,6 +320,11 @@ def cmd_apply(args):
     if unknown:
         sys.exit(f"Unknown action {', '.join(map(repr, unknown))} in the plan; use one of {', '.join(ACTIONS)}.")
     todo = [r for r in rows if r["action"] in ("add", "create")]
+    if args.only:
+        missing = sorted(set(args.only) - {r["account_id"] for r in todo})
+        if missing:
+            sys.exit(f"--only: no add or create row has account_id {', '.join(missing)}.")
+        todo = [r for r in todo if r["account_id"] in args.only]
     bad = [r for r in todo if r["account_id"] not in codes or (r["action"] == "add" and not r["item_id"])]
     if bad:
         sys.exit(f"{len(bad)} rows have an unknown account_id or 'add' without item_id; fix the CSV first.")
@@ -378,6 +392,8 @@ def main():
         if name == "apply":
             p.add_argument("--vault", default="Private", help="vault for newly created logins (default Private)")
             p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+            p.add_argument("--only", action="append", metavar="ACCOUNT_ID",
+                           help="apply only this row (repeatable), for a one-row test on the real plan")
     args = ap.parse_args()
     cmd_plan(args) if args.cmd == "plan" else cmd_apply(args)
 
