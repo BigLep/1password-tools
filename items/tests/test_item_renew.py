@@ -238,6 +238,26 @@ class ItemRenewTest(unittest.TestCase):
         self.assertIn("SKIP  nope", text)
         self.assertEqual(fake.creates, [])
 
+    def test_op_relabelling_a_built_in_field_is_a_note_not_a_difference(self):
+        def relabel(t):  # op calls the USERNAME field "username" whatever the template says
+            next(f for f in t["fields"] if f.get("purpose") == "USERNAME")["label"] = "username"
+        item = login()
+        item["fields"][0]["label"] = "email"
+        fake = FakeOp([item], mangle=relabel)
+        text = self.run_cmd(fake, "old1", "--no-passkey", "--delete-old")
+        self.assertIsNone(self.code)
+        self.assertIn("email -> username", text)
+        self.assertEqual(len(fake.deletes), 1)
+
+    def test_a_relabelled_custom_field_is_a_difference(self):
+        def relabel(t):
+            next(f for f in t["fields"] if f.get("label") == "Secret Key")["label"] = "Key"
+        fake = FakeOp([login()], mangle=relabel)
+        text = self.run_cmd(fake, "old1", "--no-passkey", "--delete-old")
+        self.assertEqual(self.code, 1)
+        self.assertIn("Account.Secret Key", text)
+        self.assertEqual(fake.deletes, [])
+
     def test_empty_fields_do_not_count_as_differences(self):
         def drop_empty(t):
             t["fields"] = [f for f in t["fields"] if f.get("value")]

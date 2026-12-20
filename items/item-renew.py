@@ -88,7 +88,9 @@ def shape(item):
     def section(f):
         s = f.get("section") or {}
         return s.get("label") or s.get("id") or ""
-    fields = sorted((section(f), f.get("label") or f.get("id") or "", f.get("type") or "", f["value"])
+    def name(f):  # op names the built-in username, password and notes fields itself, so match those on purpose
+        return f"({f['purpose'].lower()})" if f.get("purpose") else (f.get("label") or f.get("id") or "")
+    fields = sorted((section(f), name(f), f.get("type") or "", f["value"])
                     for f in item.get("fields") or [] if f.get("value") not in (None, ""))
     return {"title": item.get("title", ""), "category": item.get("category"), "tags": sorted(item.get("tags") or []),
             "websites": sorted(u.get("href", "") for u in item.get("urls") or []), "fields": fields}
@@ -105,6 +107,13 @@ def differences(old, new):
     if history_count(new):
         diff.append("the copy still has password history")
     return diff
+
+
+def relabelled(old, new):
+    """Built-in fields whose label op changed, such as a username field labelled "email" coming back as "username"."""
+    labels = {f["purpose"]: f.get("label") for f in new.get("fields") or [] if f.get("purpose")}
+    return [f"{f.get('label')} -> {labels[f['purpose']]}" for f in old.get("fields") or []
+            if f.get("purpose") in labels and f.get("label") != labels[f["purpose"]]]
 
 
 def label_of(item):
@@ -135,12 +144,14 @@ def renew(item, account, delete_old):
     if not ok:
         print(f"  FAIL  could not read back {new_id}: {redact(err, secrets)}; old item kept")
         return False
-    diff = differences(item, json.loads(out))
-    out = None
+    new = json.loads(out)
+    diff, renamed = differences(item, new), relabelled(item, new)
+    out = new = None
     if diff:
         print(f"  FAIL  copy {new_id} differs from the old item: {'; '.join(diff)}. Both kept; check them in the app.")
         return False
-    print(f"  OK    {new_id} matches and has no password history")
+    print(f"  OK    {new_id} matches and has no password history"
+          + (f" (op renamed built-in fields: {', '.join(renamed)}; rename them in the app if you like)" if renamed else ""))
 
     if delete_old:
         ok, _, err = op(["item", "delete", item["id"], "--vault", vault], account)

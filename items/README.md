@@ -31,6 +31,8 @@ To empty a password and lose its history, empty the field in the app first, then
 - **File attachments, and Document items.** Copying them would mean writing the files to disk. Those items are refused.
 - **Anything else `op item get` doesn't show**, such as the item's edit history (the point of the exercise) and its creation date. The new item starts with today's dates.
 
+`op` names the built-in username, password and notes fields itself: a username field labelled `email` comes back labelled `username` (observed). The check matches those fields on their purpose and prints any label change; rename them in the app if you like.
+
 One-time password (`OTP`) fields come across intact, in a section or not (observed with `op` 2.43; the documentation shows them only as assignment statements).
 
 ### Safety
