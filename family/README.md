@@ -10,6 +10,15 @@ Cleaning up a family's passwords means reading more than your own vaults: each m
 
 `opfam` wraps those two settings, names each member by a shorthand, and keeps a session token per member so a script or an agent can run `op` as them without ever handling their password. It also unsets `OP_ACCOUNT`, `OP_SERVICE_ACCOUNT_TOKEN` and `OP_CONNECT_*` for its commands, so it never silently acts as someone else.
 
+## Where to keep each member's password and Secret Key
+
+Signing in to a 1Password account on a new device takes both the account password and the Secret Key; neither alone is enough ([1Password](https://support.1password.com/secret-key-security/)). That protection only holds while they are kept apart, so keep them where different things can read them:
+
+- **Secret Keys** in your own 1Password, where `signin` reads them with Touch ID.
+- **Passwords** somewhere no script can read, from which you paste them at `signin`. On macOS the Passwords app works; see [working with op](../docs/working-with-op.md) for why the login keychain doesn't.
+
+If a member's password is already in your 1Password next to their Secret Key, emptying the field isn't enough: 1Password keeps the old value in the item's password history, which `op` returns. Empty it, then replace the item with [`items/item-renew.py`](../items/README.md).
+
 ## Use it one working session at a time
 
 Nothing `opfam` stores is meant to outlive the session you need it for. Sign in the members you need, work, and end with `teardown`. Keep each member's Secret Key in your own 1Password, in an item you can reference (for example a Login item "Alex 1Password" in your Private vault with a `Secret Key` field). Run `signin` in your own terminal:
@@ -52,7 +61,7 @@ What that means:
 
 - **A session token is as good as the member's sign-in until it expires.** Whoever can read `sessions/<member>`, or runs `opfam <member> ...`, can read every secret in that member's vaults (`item get --format json` included). An agent you let run `opfam` has that access; keep its other permissions tight (see the warning in the [top-level README](../README.md)).
 - **Anything that can run `op` as you can read the Secret Keys in your 1Password**, an agent in a terminal where you approved Touch ID included. Rules (see [AGENTS.md](../AGENTS.md)) reduce that; only running the agent in a sandbox without access to the 1Password app prevents it.
-- **Why the passwords stay typed:** if `opfam` also read each member's password from your 1Password, anything holding your `op` session could sign in as every member without asking you.
+- **Why the passwords stay typed:** if `opfam` also read each member's password from your 1Password, anything holding your `op` session could sign in as every member without asking you. See [where to keep each member's password and Secret Key](#where-to-keep-each-members-password-and-secret-key).
 
 ## Day to day
 

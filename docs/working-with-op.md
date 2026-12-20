@@ -7,13 +7,14 @@ What I learned about `op` (version 2.43, December 2026) while sorting and de-dup
 - Always pass `--account`. If you also have work accounts, `op` otherwise uses whichever you signed in to last.
 - Your own account is easiest through the desktop app integration (Touch ID). Other members of the same family account need manual sign-in: see [family](../family/README.md).
 - An account added manually (`op account add`) keeps its Secret Key in plain text in `op`'s config file, protected only by the file's mode (observed with `op` 2.43). The app integration doesn't store one there. Once signed in, `op` works with the key removed from the config (`accountKey`) and the session token passed as `OP_SESSION_<shorthand>`; a plain `OP_SESSION` is ignored.
-- macOS Keychain items read through the `security` command came back without any prompt, even when created with no trusted apps (`-T ""`), so Keychain doesn't stop another process running as you from reading a secret stored there.
+- Keep a 1Password account's password and Secret Key apart: one alone can't sign in on a new device, both together can ([1Password](https://support.1password.com/secret-key-security/)). For passwords you want out of reach of scripts, the macOS Passwords app (iCloud Keychain) works: an item saved there was not visible to the `security` command (observed). The login keychain doesn't: items created there with `security` came back to `security` without any prompt, even when created with no trusted apps (`-T ""`), so it doesn't stop another process running as you.
 
 ## Reading items
 
 - `op item list --format json` gives titles, websites, the username (as `additional_information`), tags, vault and `updated_at`, with no secrets. Use it for all sorting and matching.
 - `op item get --format json` includes secret values (passwords, notes, TOTP seeds) even without `--reveal`. Use it only inside a script that keeps the values in memory and prints nothing secret.
 - TOTP codes appear as a field with type `OTP`.
+- A Login item's earlier passwords appear in its password field's `password_details.history`, even after the field is emptied, and in an item duplicated in the app (observed). To drop them, make a new item from scratch: see [`items/item-renew.py`](../items/README.md).
 - **Passkeys do not appear in `op` output at all**, neither in `item list` nor `item get` (observed on items known to hold one). Find them in the app and tag them yourself (for example `HasPasskey`), and treat that tag as the only passkey signal in scripts. Anything not yet checked in the app may still hold a passkey.
 - `op item get` needs the full 26-character item ID (or a title); a short prefix fails.
 - `op item list --include-archive` adds archived items, with `state` set to `ARCHIVED`.
