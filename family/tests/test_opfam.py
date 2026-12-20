@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,6 +60,30 @@ else:
 """
 
 
+# A fake diskutil for the RAM disk: "mounts" the volume as a folder under OPFAM_VOLUMES and, like macOS, first
+# mounts it with ownership off. FAKE_DISKUTIL_MODE=no-owners makes the remount with ownership fail.
+FAKE_DISKUTIL = r"""#!/usr/bin/env python3
+import json, os, shutil, sys
+args = sys.argv[1:]
+vol = os.path.join(os.environ["OPFAM_VOLUMES"], "opfam")
+state = os.environ["FAKE_DISKUTIL_STATE"]
+with open(os.environ["FAKE_OP_LOG"], "a") as f:
+    f.write(json.dumps({"diskutil": args}) + "\n")
+owners = os.path.exists(state)
+if args[:2] == ["image", "attach"]:
+    print("/dev/disk9")
+elif args[0] == "info":
+    print("   Owners:                   " + ("Enabled" if owners else "Disabled"))
+elif args[0] == "mount":
+    os.makedirs(vol, mode=0o700)
+    os.chmod(vol, 0o700)
+    if "owners" in args and os.environ.get("FAKE_DISKUTIL_MODE") != "no-owners":
+        open(state, "w").close()
+elif args[0] == "eject":
+    shutil.rmtree(vol, ignore_errors=True)
+"""
+
+
 def token(member):
     return f"token-{member}"
 
@@ -72,13 +97,20 @@ class OpfamTest(unittest.TestCase):
         bin_dir.mkdir()
         (bin_dir / "op").write_text(FAKE_OP)
         (bin_dir / "op").chmod(0o755)
+        (bin_dir / "diskutil").write_text(FAKE_DISKUTIL)
+        (bin_dir / "diskutil").chmod(0o755)
+        (bin_dir / "newfs_hfs").write_text("#!/bin/sh\necho \"{\\\"newfs_hfs\\\": \\\"$*\\\"}\" >> \"$FAKE_OP_LOG\"\n")
+        (bin_dir / "newfs_hfs").chmod(0o755)
+        self.volumes = root / "Volumes"
+        self.volumes.mkdir()
         self.dir = root / "op-family"
         self.log = root / "op.log"
         # Everything that could make op act as someone else, each with a value opfam must clear.
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "OP_FAMILY_DIR": str(self.dir),
                     "FAKE_OP_LOG": str(self.log), "FAKE_SECRET_KEY": SECRET_KEY, "OP_ACCOUNT": "me",
                     "OP_SERVICE_ACCOUNT_TOKEN": "service-token", "OP_CONNECT_HOST": "https://connect.example.com",
-                    "OP_CONNECT_TOKEN": "connect-token", "OP_SESSION_SOMEONE": "callers-own-session"}
+                    "OP_CONNECT_TOKEN": "connect-token", "OP_SESSION_SOMEONE": "callers-own-session",
+                    "OPFAM_VOLUMES": str(self.volumes), "FAKE_DISKUTIL_STATE": str(root / "owners-on")}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -92,6 +124,9 @@ class OpfamTest(unittest.TestCase):
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def op_calls(self):
+        return [c for c in self.calls() if "argv" in c]
 
     def mode(self, path):
         return stat.S_IMODE(os.lstat(path).st_mode)
@@ -226,6 +261,62 @@ class OpfamTest(unittest.TestCase):
         r = self.opfam("teardown")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(self.dir.exists())
+
+    def use_ramdisk(self):
+        del self.env["OP_FAMILY_DIR"]
+        self.dir = self.volumes / "opfam"
+
+    def diskutil_calls(self):
+        return [c["diskutil"] for c in self.calls() if "diskutil" in c]
+
+    @unittest.skipUnless(sys.platform == "darwin", "the RAM disk is macOS only")
+    def test_ramdisk_is_created_with_ownership_on_and_used_for_the_session(self):
+        self.use_ramdisk()
+        r = self.signin("alex")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c[0] for c in self.diskutil_calls()], ["image", "mount", "info"])
+        self.assertIn("ram://16384", self.diskutil_calls()[0])
+        self.assertEqual(self.diskutil_calls()[1], ["mount", "-mountOptions", "owners", "/dev/disk9"])
+        newfs = [c["newfs_hfs"] for c in self.calls() if "newfs_hfs" in c]
+        self.assertEqual(newfs, [f"-U {os.getuid()} -G {os.getgid()} -M 700 -v opfam /dev/disk9"])
+        self.assertEqual(self.mode(self.dir), 0o700)
+        self.assertTrue((self.dir / ".metadata_never_index").exists())
+        self.assertEqual((self.dir / "sessions" / "alex").read_text().strip(), token("alex"))
+        self.assertNotIn(SECRET_KEY, self.config_text())
+        self.assertEqual(self.opfam("alex", "vault", "list").stdout.strip(), "op output")
+        self.signin("sam")
+        self.assertEqual(len(self.diskutil_calls()), 3)  # the second signin reuses the mounted disk
+
+    @unittest.skipUnless(sys.platform == "darwin", "the RAM disk is macOS only")
+    def test_ramdisk_without_ownership_stores_nothing(self):
+        self.use_ramdisk()
+        self.env["FAKE_DISKUTIL_MODE"] = "no-owners"
+        r = self.signin("alex")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Could not make the RAM disk private", r.stderr)
+        self.assertEqual(self.diskutil_calls()[-1][0], "eject")
+        self.assertFalse(self.dir.exists())
+        self.assertNotIn("add", [a for c in self.calls() if "argv" in c for a in c["argv"]])
+
+    @unittest.skipUnless(sys.platform == "darwin", "the RAM disk is macOS only")
+    def test_teardown_ejects_the_ramdisk(self):
+        self.use_ramdisk()
+        self.signin("alex")
+        r = self.opfam("teardown")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.diskutil_calls()[-1], ["eject", str(self.dir)])
+        self.assertFalse(self.dir.exists())
+        self.assertIn("alex", [c["argv"][-2] for c in self.calls() if c.get("argv", [""])[-1] == "signout"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "the RAM disk is macOS only")
+    def test_an_existing_volume_named_opfam_is_left_alone(self):
+        self.use_ramdisk()
+        self.dir.mkdir()
+        (self.dir / "theirs.txt").write_text("not opfam's")
+        self.assertEqual(self.signin("alex").returncode, 1)
+        self.assertEqual(self.opfam("teardown").returncode, 1)
+        self.assertEqual(os.listdir(self.dir), ["theirs.txt"])
+        self.assertEqual(self.diskutil_calls(), [])
 
     def test_usage(self):
         self.assertEqual(self.opfam().returncode, 2)

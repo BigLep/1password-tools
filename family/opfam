@@ -9,17 +9,21 @@
 #   opfam teardown                         sign everyone out and delete what opfam stored
 #
 # <member> is a short name you choose (letters, digits, _), used as the op account shorthand. Member commands
-# turn the desktop app's CLI integration off and use their own config folder, so your own `op` setup is
-# untouched. Config and tokens live in $OP_FAMILY_DIR (default ~/.config/op-family). `op account add` writes the
-# member's Secret Key into that config in plain text; signin removes it again straight after signing in, since
-# op only needs the session token from then on. See README.md next to this file.
+# turn the desktop app's CLI integration off and use their own config, so your own `op` setup is untouched.
+#
+# Where things are kept: on macOS, a small RAM disk mounted at /Volumes/opfam, so the config and session tokens
+# never reach the SSD, backups or snapshots, and teardown wipes them by ejecting it. Set OP_FAMILY_DIR to use an
+# ordinary private folder instead (required off macOS). `op account add` writes the member's Secret Key into
+# the config in plain text; signin removes it again straight after signing in, since op only needs the session
+# token from then on. See README.md next to this file.
 
 set -euo pipefail
 
-DIR="${OP_FAMILY_DIR:-$HOME/.config/op-family}"
+RAMDISK="${OPFAM_VOLUMES:-/Volumes}/opfam"  # where macOS mounts a volume named opfam; tests point it elsewhere
+DIR="${OP_FAMILY_DIR:-$RAMDISK}"
 CONFIG="$DIR/config"
 SESSIONS="$DIR/sessions"
-MARKER="$DIR/.opfam"  # marks a folder opfam created; teardown deletes nothing without it
+MARKER="$DIR/.opfam"  # marks a folder or disk opfam created; teardown touches nothing without it
 PROG="${0:t}"
 
 usage() {
@@ -46,6 +50,31 @@ with open(fd, "w") as f:
     json.dump(cfg, f)
 os.replace(tmp, p)
 ' "$CONFIG/config"
+}
+
+using_ramdisk() { [[ -z "${OP_FAMILY_DIR:-}" ]]; }
+
+# Create and mount the RAM disk, unless it is already there.
+ensure_ramdisk() {
+  if [[ -d "$RAMDISK" ]]; then
+    [[ -f "$MARKER" ]] || { echo "Refusing: $RAMDISK exists but opfam did not create it." >&2; exit 1; }
+    return
+  fi
+  command -v diskutil >/dev/null || { echo "No diskutil (not macOS): set OP_FAMILY_DIR to a private folder." >&2; exit 1; }
+  local dev
+  dev="$(diskutil image attach --noMount ram://16384 | grep -oE '/dev/disk[0-9]+' | head -n 1)"  # 8 MB
+  [[ -n "$dev" ]] || { echo "Could not create a RAM disk." >&2; exit 1; }
+  # Format it owned by you with mode 700, and mount it with ownership on: macOS otherwise mounts disk images with
+  # ownership off, which would let other accounts on this Mac read the files whatever their permissions. Neither
+  # step needs admin rights. Check it all took before storing anything.
+  newfs_hfs -U "$(id -u)" -G "$(id -g)" -M 700 -v opfam "$dev" >/dev/null
+  diskutil mount -mountOptions owners "$dev" >/dev/null
+  if ! diskutil info "$RAMDISK" | grep -qE 'Owners: +Enabled' || [[ "$(stat -f '%u %Lp' "$RAMDISK")" != "$(id -u) 700" ]]; then
+    diskutil eject "$dev" >/dev/null 2>&1 || true
+    echo "Could not make the RAM disk private to you (ownership on, mode 700), so nothing was stored." >&2
+    exit 1
+  fi
+  touch "$RAMDISK/.metadata_never_index" "$MARKER"  # keep Spotlight out
 }
 
 [[ $# -ge 1 ]] || usage
@@ -95,8 +124,13 @@ if [[ "$1" == teardown ]]; then
     member="${token_file:t}"
     as_member "$member" signout || failed+=("$member")
   done
-  rm -f -- "$SESSIONS"/*(N) "$SESSIONS"/.*(N) "$CONFIG/config" "$MARKER"
-  rmdir -- "$SESSIONS" "$CONFIG" "$DIR" 2>/dev/null || true
+  if using_ramdisk; then
+    # Ejecting the RAM disk discards everything on it at once.
+    diskutil eject "$RAMDISK" >/dev/null || { echo "Could not eject $RAMDISK; eject it in Finder." >&2; exit 1; }
+  else
+    rm -f -- "$SESSIONS"/*(N) "$SESSIONS"/.*(N) "$CONFIG/config" "$MARKER"
+    rmdir -- "$SESSIONS" "$CONFIG" "$DIR" 2>/dev/null || true
+  fi
   if [[ -e "$DIR" ]]; then
     echo "Left $DIR in place: it still holds files opfam doesn't know. Check them and delete them yourself:" >&2
     find "$DIR" -mindepth 1 >&2
@@ -112,12 +146,16 @@ if [[ "$1" == teardown ]]; then
   exit 0
 fi
 
-mkdir -p "$CONFIG" "$SESSIONS"
-touch "$MARKER"
-chmod 700 "$DIR" "$CONFIG" "$SESSIONS"  # also when they already existed with looser modes
-
 case "$1" in
   signin)
+    if using_ramdisk; then
+      ensure_ramdisk
+    else
+      mkdir -p "$DIR"
+      touch "$MARKER"
+    fi
+    mkdir -p "$CONFIG" "$SESSIONS"
+    chmod 700 "$DIR" "$CONFIG" "$SESSIONS"  # also when they already existed with looser modes
     member="$2"
     echo "Signing in as $member; op will ask for their password." >&2
     # Start from a clean entry, so the account is added with the Secret Key just read.

@@ -34,19 +34,19 @@ Your own `op` doesn't do this because it uses the desktop app, which keeps your 
 
 ## What is stored, where, and for how long
 
-Everything lives in `~/.config/op-family` (override with `OP_FAMILY_DIR`). `opfam` creates it with mode 700, resets that on every run, and puts a `.opfam` marker file in it.
+On macOS everything lives on a small RAM disk that `signin` creates at `/Volumes/opfam`. Nothing on it reaches the SSD, Time Machine or local snapshots, a restart erases it, and `teardown` wipes it by ejecting it. `signin` formats it owned by you with mode 700 and mounts it with ownership on (macOS otherwise mounts disk images with ownership off, which would let other accounts on the Mac read it), checks that took, adds a `.metadata_never_index` file to keep Spotlight out, and marks it with a `.opfam` file. None of this needs admin rights. Setting `OP_FAMILY_DIR` uses an ordinary folder instead (mode 700, also marked), which is required off macOS.
 
 | What | Where | Who can read it | Until |
 |---|---|---|---|
 | Each member's Secret Key, at rest | Your own 1Password | You, after Touch ID | You delete the item |
-| The same key, during `signin` | `config/config`, mode 600, in plain text | Anything running as your macOS user | The end of that `signin` |
-| Each member's account details (email, sign-in address, IDs; no key) | `config/config` | Same | `teardown` |
-| Each member's session token | `sessions/<member>`, mode 600, replaced by renaming so a symlink there can't redirect it | Same | `teardown`; the token itself stops working after 30 minutes without use, and each command resets that clock |
+| The same key, during `signin` | `config/config` on the RAM disk, mode 600, in plain text | Anything running as your macOS user | The end of that `signin` |
+| Each member's account details (email, sign-in address, IDs; no key) | `config/config` on the RAM disk | Same | `teardown` or a restart |
+| Each member's session token | `sessions/<member>` on the RAM disk, mode 600, replaced by renaming so a symlink there can't redirect it | Same | `teardown` or a restart; the token itself stops working after 30 minutes without use, and each command resets that clock |
 | Their passwords | Nowhere: you type them at `signin` | | |
 
 Each `opfam <member> ...` command passes the token to `op` in the `OP_SESSION_<member>` environment variable (the variable `op` reads for an account with that shorthand; observed with `op` 2.43), never on the command line, where every local process could read it with `ps`. This is also why member names are letters, digits and `_` only.
 
-`teardown` refuses to touch a folder without the marker. Otherwise it signs each member out, then deletes, one by one, the session tokens, `op`'s config file and the marker, even if a sign-out failed. It never deletes a folder recursively: it removes the folders only once empty, and lists anything else it finds for you to check. If any sign-out failed it names the members and exits 1; a session that had already expired has nothing to sign out, and any other stays valid until it has gone 30 minutes without use.
+`teardown` refuses to touch a disk or folder without the marker, so a volume of yours that happens to be called `opfam` is left alone. Otherwise it signs each member out, then ejects the RAM disk, even if a sign-out failed. With `OP_FAMILY_DIR` it instead deletes, one by one, the session tokens, `op`'s config file and the marker, never a folder recursively: it removes the folders only once empty, and lists anything else it finds for you to check. If any sign-out failed it names the members and exits 1; a session that had already expired has nothing to sign out, and any other stays valid until it has gone 30 minutes without use.
 
 What that means:
 
