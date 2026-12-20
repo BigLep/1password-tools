@@ -12,37 +12,47 @@ Cleaning up a family's passwords means reading more than your own vaults: each m
 
 ## Use it one working session at a time
 
-Nothing `opfam` stores is meant to outlive the session you need it for. Start each session by adding the members you need, and end it with `teardown`. Keep each member's Secret Key in your own 1Password, in an item you can reference (for example a Login item "Alex 1Password" in your Private vault with a `Secret Key` field). Run the `add` and `signin` lines in your own terminal:
+Nothing `opfam` stores is meant to outlive the session you need it for. Sign in the members you need, work, and end with `teardown`. Keep each member's Secret Key in your own 1Password, in an item you can reference (for example a Login item "Alex 1Password" in your Private vault with a `Secret Key` field). Run `signin` in your own terminal:
 
 ```
-family/opfam add alex alex@example.com "op://Private/Alex 1Password/Secret Key"   # optional fourth argument: sign-in address (default my.1password.com)
-# with several accounts of your own: OP_ACCOUNT=my.1password.com family/opfam add ...
-family/opfam signin alex
+family/opfam signin alex alex@example.com "op://Private/Alex 1Password/Secret Key"   # optional fourth argument: sign-in address (default my.1password.com)
+# with several accounts of your own: OP_ACCOUNT=my.1password.com family/opfam signin ...
 family/opfam alex vault list
 ...
 family/opfam teardown                             # sign everyone out and delete what opfam stored
 ```
 
+When a command fails with "No session" or "could not find session token", the session has expired: run the same `signin` again. With an agent, that is the agent's cue to stop and ask you: only you approve the Touch ID prompt and type the member's password.
+
+## How `signin` handles the Secret Key
+
+1. It reads the member's Secret Key from your own 1Password with `op read`, through your normal `op` setup (the desktop app, so Touch ID). If you have several accounts of your own, prefix the command with `OP_ACCOUNT=<your account>` so the read uses the right one.
+2. It hands the key to `op account add --signin` in the `OP_SECRET_KEY` environment variable, so it is never typed, printed or put on a command line. `op` asks for the member's password and returns a session token.
+3. `op account add` writes the Secret Key into its config file in plain text (it has no option not to). `signin` removes it again straight away: from then on `op` needs only the session token (observed with `op` 2.43). The key is on disk for the moment of sign-in only.
+
+Your own `op` doesn't do this because it uses the desktop app, which keeps your keys encrypted and does the unlocking itself. Other members of the same account can't go through the app (it holds one user per account), so `op` has to use manual sign-in, which keeps the key itself.
+
 ## What is stored, where, and for how long
 
-`add` reads the member's Secret Key from your own 1Password with `op read`, through your normal `op` setup (the desktop app, so Touch ID; if you have several accounts, prefix the command with `OP_ACCOUNT=<your account>` so the read uses the right one), and hands it to `op account add` in the `OP_SECRET_KEY` environment variable: it is never typed, printed or put on a command line. `op account add` then asks for the member's password.
-
-Everything else lives in `~/.config/op-family` (override with `OP_FAMILY_DIR`). `opfam` creates it with mode 700, resets that on every run, and puts a `.opfam` marker file in it. `teardown` refuses to touch a folder without that marker. Otherwise it signs each member out, then deletes, one by one, the session tokens, `op`'s config file and the marker, even if a sign-out failed, since the Secret Keys on disk are the bigger risk. It never deletes a folder recursively: it removes the folders only once empty, and lists anything else it finds for you to check. If any sign-out failed it names the members and exits 1; a session that had already expired has nothing to sign out, and any other stays valid until it has gone 30 minutes without use.
+Everything lives in `~/.config/op-family` (override with `OP_FAMILY_DIR`). `opfam` creates it with mode 700, resets that on every run, and puts a `.opfam` marker file in it.
 
 | What | Where | Who can read it | Until |
 |---|---|---|---|
-| Each added member's account details and **Secret Key, in plain text** (written by `op account add`; observed with `op` 2.43) | `config/config`, mode 600 | Anything running as your macOS user, an agent included | `teardown` |
+| Each member's Secret Key, at rest | Your own 1Password | You, after Touch ID | You delete the item |
+| The same key, during `signin` | `config/config`, mode 600, in plain text | Anything running as your macOS user | The end of that `signin` |
+| Each member's account details (email, sign-in address, IDs; no key) | `config/config` | Same | `teardown` |
 | Each member's session token | `sessions/<member>`, mode 600, replaced by renaming so a symlink there can't redirect it | Same | `teardown`; the token itself stops working after 30 minutes without use, and each command resets that clock |
-| Their Secret Keys, at rest | Your own 1Password | You, after Touch ID | You delete the item |
-| Their passwords | Nowhere: you type them at `add` and `signin` | | |
+| Their passwords | Nowhere: you type them at `signin` | | |
 
-How the token is used: each `opfam <member> ...` command reads `sessions/<member>` and passes it to `op` in the `OP_SESSION` environment variable, never on the command line, where every local process could read it with `ps`. ASSUMPTION: `op` reads `OP_SESSION` as its documentation says ([sign in manually](https://www.1password.dev/cli/sign-in-manually/)); this has not yet been run against a live session.
+Each `opfam <member> ...` command passes the token to `op` in the `OP_SESSION_<member>` environment variable (the variable `op` reads for an account with that shorthand; observed with `op` 2.43), never on the command line, where every local process could read it with `ps`. This is also why member names are letters, digits and `_` only.
+
+`teardown` refuses to touch a folder without the marker. Otherwise it signs each member out, then deletes, one by one, the session tokens, `op`'s config file and the marker, even if a sign-out failed. It never deletes a folder recursively: it removes the folders only once empty, and lists anything else it finds for you to check. If any sign-out failed it names the members and exits 1; a session that had already expired has nothing to sign out, and any other stays valid until it has gone 30 minutes without use.
 
 What that means:
 
-- **The Secret Key is one of the two factors protecting the member's account.** While it is on disk, anyone who also learns their password can sign in from anywhere. Keep it there only while you work, and never in a synced or backed-up folder you don't control. Time Machine will copy it if a backup runs during a session.
-- **Why the passwords stay typed:** if `opfam` also read each member's password from your 1Password, anything holding your `op` session could sign in as every member without asking you.
 - **A session token is as good as the member's sign-in until it expires.** Whoever can read `sessions/<member>`, or runs `opfam <member> ...`, can read every secret in that member's vaults (`item get --format json` included). An agent you let run `opfam` has that access; keep its other permissions tight (see the warning in the [top-level README](../README.md)).
+- **Anything that can run `op` as you can read the Secret Keys in your 1Password**, an agent in a terminal where you approved Touch ID included. Rules (see [AGENTS.md](../AGENTS.md)) reduce that; only running the agent in a sandbox without access to the 1Password app prevents it.
+- **Why the passwords stay typed:** if `opfam` also read each member's password from your 1Password, anything holding your `op` session could sign in as every member without asking you.
 
 ## Day to day
 
@@ -51,8 +61,6 @@ family/opfam alex item list --vault <vault ID> --format json
 ```
 
 Every member's own vault is called `Private`, so pass vault IDs (from `vault list`), not names.
-
-When a command fails with "no active session found", rerun `family/opfam signin <member>` in your own terminal. With an agent, that is the agent's cue to stop and ask you: only you type the member's password.
 
 ## Notes
 

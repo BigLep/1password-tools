@@ -6,7 +6,8 @@ What I learned about `op` (version 2.43, December 2026) while sorting and de-dup
 
 - Always pass `--account`. If you also have work accounts, `op` otherwise uses whichever you signed in to last.
 - Your own account is easiest through the desktop app integration (Touch ID). Other members of the same family account need manual sign-in: see [family](../family/README.md).
-- An account added manually (`op account add`) keeps its Secret Key in plain text in `op`'s config file, protected only by the file's mode (observed with `op` 2.43). The app integration doesn't store one there.
+- An account added manually (`op account add`) keeps its Secret Key in plain text in `op`'s config file, protected only by the file's mode (observed with `op` 2.43). The app integration doesn't store one there. Once signed in, `op` works with the key removed from the config (`accountKey`) and the session token passed as `OP_SESSION_<shorthand>`; a plain `OP_SESSION` is ignored.
+- macOS Keychain items read through the `security` command came back without any prompt, even when created with no trusted apps (`-T ""`), so Keychain doesn't stop another process running as you from reading a secret stored there.
 
 ## Reading items
 
