@@ -39,7 +39,7 @@ Run `./test.sh` before every commit; CI runs the same script. It needs [uv](http
 
 ## Commits
 
-Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope): summary`, where type is `feat`, `fix`, `docs`, `test`, `ci`, `refactor` or `chore`, and scope is the folder (`authenticators`, `browsers`, `family`) when the change is confined to one. One logical change per commit, with a body saying why when the summary can't.
+Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope): summary`, where type is `feat`, `fix`, `docs`, `test`, `ci`, `refactor` or `chore`, and scope is the folder (`authenticators`, `browsers`, `family`, `items`) when the change is confined to one. One logical change per commit, with a body saying why when the summary can't.
 
 ## Docs
 
