@@ -11,6 +11,7 @@ It is a speed bump for agents that mean well, not a security boundary: an agent 
 its full path. See README.md next to this file.
 """
 
+import json
 import os
 import re
 import shlex
@@ -21,8 +22,10 @@ from pathlib import Path
 
 DOC = "docs/agents-and-1password.md in 1password-tools"
 AGENT_MARKERS = ("CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID", "ORCA_AGENT_SESSION_ID")
-# Global flags that take a value, so the value isn't mistaken for a subcommand.
+# Global flags that take a value, so the value isn't mistaken for a subcommand, and global flags that don't.
 VALUED_FLAGS = {"--account", "--config", "--encoding", "--format", "--session", "--cache-dir"}
+BOOLEAN_FLAGS = {"--debug", "--no-color", "--iso-timestamps"}
+HELP_FLAGS = {"-h", "--help", "--version"}
 DIALOG_SECONDS = 300
 REVIEW_SECONDS = 30
 MAX_SHOWN = 1500
@@ -81,16 +84,63 @@ def sensitive(args, env):
     return None
 
 
+def only_help(args):
+    """True when the command just asks for help or the version: only command words and help flags. A help flag next
+    to any other flag could be that flag's value (`op read X --out-file --help` writes the secret to a file named
+    --help), so it counts only when there are no other flags."""
+    return any(a in HELP_FLAGS for a in args) and all(a in HELP_FLAGS or not a.startswith("-") for a in args)
+
+
+def metadata_only(args):
+    """True when the command is on METADATA_ONLY and nothing before its command words could change which command op
+    runs: only known global flags may come first (an unknown flag there may take the next word as its value)."""
+    words = positionals(args)
+    for n in (2, 1):
+        if len(words) < n or tuple(words[:n]) not in METADATA_ONLY:
+            continue
+        seen, skip = 0, False
+        for a in args:
+            if seen == n:
+                return True
+            if skip:
+                skip = False
+            elif a.startswith("-"):
+                name = a.split("=", 1)[0]
+                if name not in VALUED_FLAGS | BOOLEAN_FLAGS:
+                    return False
+                skip = name in VALUED_FLAGS and "=" not in a
+            else:
+                seen += 1
+        return seen == n
+    return False
+
+
 def needs_asking(args, env):
     """Why an agent must ask before running this command, or None when it may run without asking."""
-    if any(a in ("-h", "--help", "--version") for a in args):
+    if only_help(args):
         return None
     reason = sensitive(args, env)
     if reason:
         return reason
-    if tuple(positionals(args)[:2]) in METADATA_ONLY or tuple(positionals(args)[:1]) in METADATA_ONLY:
+    if metadata_only(args):
         return None
     return "not a metadata-only command: it can print secrets, change, delete or share data, or run a program"
+
+
+def summaries_dropped(out):
+    """`op item list --format json` output without the per-category summary (`additional_information`) of anything
+    but logins: for a Secure Note it is the note's first line, for a passport its number (observed). A login's is its
+    username. Output that isn't a JSON list is returned unchanged."""
+    try:
+        items = json.loads(out)
+    except ValueError:
+        return out
+    if not isinstance(items, list):
+        return out
+    for item in items:
+        if isinstance(item, dict) and item.get("category") != "LOGIN":
+            item.pop("additional_information", None)
+    return json.dumps(items, indent=2) + "\n"
 
 
 def has_controlling_terminal():
@@ -148,13 +198,17 @@ def review(command, parent, cwd, reason):
     if not reviewer:
         return ""
     prompt = (
-        "An AI agent wants to run a 1Password CLI command whose output can contain secret values "
-        f"({reason}). Decide from the text below whether any secret value (password, one-time code, TOTP seed, "
-        "Secret Key, token, note contents) would be printed where the agent can read it, even partly.\n"
-        "SAFE: op's output goes only into a filter that keeps field names, types, counts or yes/no, or to /dev/null.\n"
-        "RISKY: anything that can print raw JSON or a value, including head, cat, tee, or no filter at all.\n"
+        "An AI agent wants to run a 1Password CLI command that a person must approve "
+        f"({reason}). Decide from the text below whether running it is safe: that no secret value (password, "
+        "one-time code, TOTP seed, Secret Key, token, note contents) would reach the agent, even partly, and that it "
+        "changes, deletes, moves or shares nothing the person would not expect.\n"
+        "SAFE: op's output goes only into a filter that keeps field names, types, counts or yes/no, or to /dev/null, "
+        "and the command changes, deletes, moves and shares nothing.\n"
+        "RISKY: it can print raw JSON or a value (including through head, cat, tee, or no filter at all), or it "
+        "changes, deletes, moves or shares data, writes secrets to a file, or runs a program with secrets.\n"
         "UNSURE: you can't tell from the text.\n\n"
-        "Reply with exactly two lines. Line 1: one sentence, at most 25 words, saying what would be printed. "
+        "Reply with exactly two lines. Line 1: one sentence, at most 25 words, saying what the command would print "
+        "or change. "
         "Line 2: only the word SAFE, RISKY or UNSURE.\n\n"
         f"op command: {command}\nStarted by: {parent or '(unknown)'}\nFolder: {cwd}\n"
     )
@@ -227,6 +281,10 @@ def main():
             print(f"op guard: denied `{clip(command)}` ({reason}). Work from a metadata snapshot (op item list) and "
                   f"write a plan for a person to apply; see {DOC}.", file=sys.stderr)
             sys.exit(1)
+    if agent_context(env) and positionals(args)[:2] == ["item", "list"] and format_json(args, env):
+        out = subprocess.run([op] + args, stdout=subprocess.PIPE, text=True)
+        sys.stdout.write(summaries_dropped(out.stdout))
+        sys.exit(out.returncode)
     os.execv(op, [op] + args)
 
 

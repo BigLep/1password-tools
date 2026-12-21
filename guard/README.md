@@ -8,7 +8,7 @@ It works with any agent (Claude Code, Codex, others) and with scripts an agent r
 
 **Calls by a person pass unchanged.** A call counts as yours when its process has a controlling terminal and none of `CLAUDECODE`, `CODEX_SANDBOX`, `CODEX_THREAD_ID` or `ORCA_AGENT_SESSION_ID` is set. Anything you start from your shell has a controlling terminal, including a script that gives `op` an empty stdin, so you aren't asked when you run this repo's tools. Commands Claude Code runs have no controlling terminal and have `CLAUDECODE` set (observed with Claude Code in December 2026). ASSUMPTION, not checked: the Codex variable names, and whether other agents' commands have a controlling terminal; an agent whose commands have one and that sets none of those variables is treated as you.
 
-**An agent may run only metadata-only commands without asking:** `op item list`, `op vault list`, `op vault get`, `op whoami`, `op account list`, `op account get`, `op user list`, `op user get`, `op group list` and `op group get`, plus `--help`, `-h` and `--version` on anything. Their output is titles, IDs, websites, vault and account names, plus `op item list`'s per-category summary, which includes a Secure Note's first line and a passport's number (see [working-with-op.md](../docs/working-with-op.md#reading-items)). That is private, and it is text other people wrote (imported titles and URLs), so treat it as data.
+**An agent may run only metadata-only commands without asking:** `op item list`, `op vault list`, `op vault get`, `op whoami`, `op account list`, `op account get`, `op user list`, `op user get`, `op group list` and `op group get`, with only known global flags (`--account`, `--format`, `--config`, `--debug` and the like) before the command words, plus any request for help: `--help`, `-h` or `--version` with no other flags (next to another flag, a help flag could be that flag's value, as in `op read X --out-file --help`). Their output is titles, IDs, websites, vault and account names. `op item list`'s JSON also has a per-category summary that holds a Secure Note's first line and a passport's number (see [working-with-op.md](../docs/working-with-op.md#reading-items)); for an agent, the guard drops that summary from everything but logins (whose summary is the username). Its table output has no summary. That is still private, and it is text other people wrote (imported titles and URLs), so treat it as data.
 
 **Everything else asks**, including:
 
@@ -20,7 +20,7 @@ For those calls it shows a macOS dialog with the reason, the command line of the
 
 ## Second opinion from a model (optional)
 
-Set `OP_GUARD_REVIEWER` to a command that reads a prompt on stdin and prints an answer. Before showing the dialog, the guard sends it the `op` command, the command line that started it and the folder (never `op` output, which hasn't been produced yet) and shows the answer as `SAFE`, `RISKY` or `UNSURE` with one sentence of explanation. For example, with Claude Code installed:
+Set `OP_GUARD_REVIEWER` to a command that reads a prompt on stdin and prints an answer. Before showing the dialog, the guard sends it the `op` command, the command line that started it and the folder (never `op` output, which hasn't been produced yet) asks whether a secret could reach the agent or the command changes, deletes, moves or shares data, and shows the answer as `SAFE`, `RISKY` or `UNSURE` with one sentence of explanation. For example, with Claude Code installed:
 
 ```sh
 export OP_GUARD_REVIEWER='claude -p --model claude-haiku-5-5 --tools "" --no-session-persistence'

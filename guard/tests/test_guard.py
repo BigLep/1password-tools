@@ -15,12 +15,12 @@ from pathlib import Path
 GUARD = Path(__file__).resolve().parent.parent / "op"
 PY = sys.executable
 
-# Records its argv and prints a fixed line, so tests can tell whether the real op ran and with what.
+# Records its argv and prints a fixed line, or FAKE_OP_STDOUT, so tests can tell whether the real op ran and with what.
 FAKE_OP = f"""#!{PY}
 import json, os, sys
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({{"op": sys.argv[1:]}}) + "\\n")
-print("real op ran")
+print(os.environ.get("FAKE_OP_STDOUT", "real op ran"))
 sys.exit(int(os.environ.get("FAKE_OP_EXIT", "0")))
 """
 
@@ -74,6 +74,13 @@ SENSITIVE = [
     ["user", "delete", "u"],
     ["signin"],
     ["item", "move", "abc", "--destination-vault", "v"],
+    # A help flag that can be another flag's value is not a request for help.
+    ["read", "op://V/I/password", "--out-file", "--help"],
+    ["inject", "-i", "t.tpl", "-o", "--version"],
+    ["document", "get", "abc", "--out-file=x", "--help"],
+    # An unknown flag before the command words may take the next word as its value.
+    ["item", "--vault", "list", "get", "abc"],
+    ["--unknown", "item", "list"],
 ]
 
 # Metadata-only commands, and help: an agent may run them without asking.
@@ -88,6 +95,9 @@ HARMLESS = [
     ["account", "list"],
     ["user", "get", "--me"],
     ["--version"],
+    ["--account", "me", "item", "list"],
+    ["--account=me", "--debug", "vault", "list"],
+    ["item", "delete", "--help"],
 ]
 
 
@@ -158,6 +168,26 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(out.stdout, "real op ran\n")
         self.assertEqual(self.kinds(), ["dialog", "op"])
         self.assertEqual(self.events()[1]["op"], args)
+
+    def test_item_list_json_for_an_agent_drops_summaries_but_a_logins(self):
+        items = [{"id": "1", "category": "LOGIN", "additional_information": "alex@example.com"},
+                 {"id": "2", "category": "SECURE_NOTE", "additional_information": "NOTE-FIRST-LINE-5"},
+                 {"id": "3", "category": "PASSPORT", "additional_information": "X12345678"}]
+        out = self.run_guard(["item", "list", "--format", "json"], FAKE_OP_STDOUT=json.dumps(items), FAKE_OP_EXIT="3")
+        self.assertEqual(out.returncode, 3, "op's exit code is kept")
+        shown = json.loads(out.stdout)
+        self.assertEqual([i.get("additional_information") for i in shown], ["alex@example.com", None, None])
+        self.assertNotIn("NOTE-FIRST-LINE-5", out.stdout)
+        self.assertNotIn("X12345678", out.stdout)
+
+    def test_item_list_json_for_a_person_is_unchanged(self):
+        items = [{"id": "2", "category": "SECURE_NOTE", "additional_information": "NOTE-FIRST-LINE-5"}]
+        out = self.run_guard_from_terminal(["item", "list", "--format", "json"], FAKE_OP_STDOUT=json.dumps(items))
+        self.assertIn("NOTE-FIRST-LINE-5", out.stdout)
+
+    def test_item_list_output_that_is_not_json_passes_unchanged(self):
+        out = self.run_guard(["item", "list", "--format", "json"], FAKE_OP_STDOUT="[ERROR] not signed in")
+        self.assertEqual(out.stdout, "[ERROR] not signed in\n")
 
     def test_exit_code_of_the_real_op_is_kept(self):
         out = self.run_guard(["vault", "list"], FAKE_OP_EXIT="7")
@@ -252,6 +282,12 @@ class GuardTest(unittest.TestCase):
         self.assertIn("op item get abc", review["review"])
         self.assertEqual(review["reviewing"], "1")
         self.assertIn("Reviewer: SAFE: jq keeps field names only.", dialog["dialog"])
+
+    def test_reviewer_is_asked_about_changes_too_not_only_printed_secrets(self):
+        self.run_guard(["item", "delete", "abc"], OP_GUARD_REVIEWER=str(self.fake_dir / "reviewer"))
+        prompt = self.events()[0]["review"]
+        self.assertIn("changes, deletes, moves or shares", prompt)
+        self.assertIn("not a metadata-only command", prompt)
 
     def test_reviewer_label_is_read_from_the_last_line(self):
         cases = [("Line 1: prints raw JSON.\nLine 2: RISKY", "RISKY: prints raw JSON."),
