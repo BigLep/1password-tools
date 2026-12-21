@@ -1,0 +1,241 @@
+"""Tests for the op guard, run with a fake `op`, a fake `osascript` and a fake reviewer. Run from the repo root
+with ./test.sh."""
+
+import json
+import os
+import pty
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+GUARD = Path(__file__).resolve().parent.parent / "op"
+PY = sys.executable
+
+# Records its argv and prints a fixed line, so tests can tell whether the real op ran and with what.
+FAKE_OP = f"""#!{PY}
+import json, os, sys
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({{"op": sys.argv[1:]}}) + "\\n")
+print("real op ran")
+sys.exit(int(os.environ.get("FAKE_OP_EXIT", "0")))
+"""
+
+# Records the dialog text (the last argument) and answers as FAKE_DIALOG says: Allow, Deny (exit 1, as when the
+# cancel button is clicked) or Gave up (returns Deny, as the guard's script does after the timeout).
+FAKE_OSASCRIPT = f"""#!{PY}
+import json, os, sys
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({{"dialog": sys.argv[-1], "script": sys.argv[2]}}) + "\\n")
+answer = os.environ.get("FAKE_DIALOG", "Deny")
+if answer == "Deny":
+    sys.exit(1)
+print("Deny" if answer == "Gave up" else answer)
+"""
+
+# Records the prompt it was given and the review marker, then prints FAKE_VERDICT (or fails).
+FAKE_REVIEWER = f"""#!{PY}
+import json, os, sys
+prompt = sys.stdin.read()
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({{"review": prompt, "reviewing": os.environ.get("OP_GUARD_REVIEWING")}}) + "\\n")
+if os.environ.get("FAKE_VERDICT") == "fail":
+    sys.exit(3)
+print(os.environ.get("FAKE_VERDICT", "jq keeps field names only.\\nSAFE"))
+"""
+
+SENSITIVE = [
+    ["read", "op://Vault/Item/password"],
+    ["--account", "me", "read", "op://Vault/Item/password"],
+    ["inject", "-i", "template.env"],
+    ["item", "get", "abc"],
+    ["item", "get", "abc", "--format", "json"],
+    ["item", "get", "abc", "--otp"],
+    ["document", "get", "abc"],
+    ["item", "list", "--reveal"],
+    ["item", "list", "--reveal=true"],
+    ["run", "--no-masking", "--", "env"],
+    ["item", "edit", "abc", "--title", "x", "--format", "json"],
+    ["item", "create", "--category", "Login", "--format=json"],
+    ["signin", "--raw"],
+    ["account", "add", "--signin", "--raw"],
+    ["service-account", "create", "bot"],
+    ["connect", "token", "create", "t"],
+]
+
+HARMLESS = [
+    ["item", "list", "--format", "json"],
+    ["--format", "json", "item", "list"],
+    ["item", "edit", "abc", "--title", "x"],
+    ["vault", "list"],
+    ["whoami"],
+    ["run", "--", "gh", "api", "user"],
+    ["item", "get", "--help"],
+    ["read", "-h"],
+    ["account", "list"],
+]
+
+
+class GuardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.guard_dir, self.fake_dir = root / "guard", root / "fakes"
+        self.guard_dir.mkdir()
+        self.fake_dir.mkdir()
+        (self.guard_dir / "op").symlink_to(GUARD)
+        for name, body in (("op", FAKE_OP), ("osascript", FAKE_OSASCRIPT), ("reviewer", FAKE_REVIEWER)):
+            (self.fake_dir / name).write_text(body)
+            (self.fake_dir / name).chmod(0o755)
+        self.log = root / "log.jsonl"
+        # PATH has the guard first and the fakes next; /bin is there for ps. No agent markers are inherited.
+        self.env = {"PATH": f"{self.guard_dir}:{self.fake_dir}:/bin", "HOME": str(root), "FAKE_LOG": str(self.log)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_guard(self, args, stdin=subprocess.DEVNULL, **env):
+        return subprocess.run([PY, str(self.guard_dir / "op"), *args], env={**self.env, **env}, stdin=stdin,
+                              capture_output=True, text=True)
+
+    def events(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def kinds(self):
+        return [next(iter(e)) for e in self.events()]
+
+    def test_harmless_commands_pass_through_without_asking(self):
+        for args in HARMLESS:
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                out = self.run_guard(args)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(self.events(), [{"op": args}])
+
+    def test_sensitive_commands_ask_and_are_denied_by_default(self):
+        for args in SENSITIVE:
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                out = self.run_guard(args)
+                self.assertEqual(out.returncode, 1)
+                self.assertEqual(self.kinds(), ["dialog"], "asked once and never ran op")
+                self.assertIn("agents-and-1password.md", out.stderr)
+
+    def test_allow_runs_the_real_op_with_the_same_arguments(self):
+        args = ["item", "get", "abc", "--format", "json"]
+        out = self.run_guard(args, FAKE_DIALOG="Allow")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout, "real op ran\n")
+        self.assertEqual(self.kinds(), ["dialog", "op"])
+        self.assertEqual(self.events()[1]["op"], args)
+
+    def test_exit_code_of_the_real_op_is_kept(self):
+        out = self.run_guard(["vault", "list"], FAKE_OP_EXIT="7")
+        self.assertEqual(out.returncode, 7)
+
+    def test_timeout_counts_as_deny(self):
+        out = self.run_guard(["read", "op://V/I/f"], FAKE_DIALOG="Gave up")
+        self.assertEqual(out.returncode, 1)
+        self.assertNotIn("op", self.kinds())
+
+    def test_no_dialog_available_means_deny(self):
+        (self.fake_dir / "osascript").unlink()
+        out = self.run_guard(["read", "op://V/I/f"], FAKE_DIALOG="Allow")
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(self.events(), [])
+        self.assertIn("can't ask", out.stderr)
+
+    def test_a_person_at_a_terminal_is_not_asked(self):
+        master, slave = pty.openpty()
+        try:
+            out = self.run_guard(["read", "op://V/I/f"], stdin=slave)
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.kinds(), ["op"])
+
+    def test_an_agent_marker_asks_even_at_a_terminal(self):
+        master, slave = pty.openpty()
+        try:
+            out = self.run_guard(["read", "op://V/I/f"], stdin=slave, CLAUDECODE="1")
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(self.kinds(), ["dialog"])
+        self.assertIn("CLAUDECODE", self.events()[0]["dialog"])
+
+    def test_op_format_env_makes_item_edit_sensitive(self):
+        out = self.run_guard(["item", "edit", "abc", "--title", "x"], OP_FORMAT="json")
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(self.kinds(), ["dialog"])
+
+    def test_dialog_text_is_an_argument_not_part_of_the_script(self):
+        args = ["read", 'op://V/I/f" & (do shell script "touch /tmp/pwned") & "']
+        self.run_guard(args)
+        event = self.events()[0]
+        self.assertIn("do shell script", event["dialog"])
+        self.assertNotIn("do shell script", event["script"])
+        self.assertIn("item 1 of argv", event["script"])
+
+    def test_dialog_shows_command_folder_and_reason(self):
+        self.run_guard(["item", "get", "abc", "--otp"])
+        text = self.events()[0]["dialog"]
+        self.assertIn("op item get abc --otp", text)
+        self.assertIn("Folder:", text)
+        self.assertIn("op item get can print secrets", text)
+
+    def test_reviewer_verdict_is_shown_and_reviewer_gets_no_secret_output(self):
+        out = self.run_guard(["item", "get", "abc"], FAKE_DIALOG="Allow",
+                             OP_GUARD_REVIEWER=f"{self.fake_dir / 'reviewer'} --model x")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.kinds(), ["review", "dialog", "op"], "review happens before op runs")
+        review, dialog = self.events()[0], self.events()[1]
+        self.assertIn("op item get abc", review["review"])
+        self.assertEqual(review["reviewing"], "1")
+        self.assertIn("Reviewer: SAFE: jq keeps field names only.", dialog["dialog"])
+
+    def test_reviewer_label_is_read_from_the_last_line(self):
+        cases = [("Line 1: prints raw JSON.\nLine 2: RISKY", "RISKY: prints raw JSON."),
+                 ("prints raw JSON.\n**RISKY**", "RISKY: prints raw JSON."),
+                 ("could be either.\nSAFE or RISKY", "UNSURE: could be either."),
+                 ("SAFE", "SAFE: (no explanation given)"),
+                 ("no label here.\nmaybe", "UNSURE: no label here.")]
+        for verdict, shown in cases:
+            with self.subTest(verdict=verdict):
+                self.log.unlink(missing_ok=True)
+                self.run_guard(["item", "get", "abc"], FAKE_VERDICT=verdict,
+                               OP_GUARD_REVIEWER=str(self.fake_dir / "reviewer"))
+                self.assertIn(f"Reviewer: {shown}", self.events()[1]["dialog"])
+
+    def test_failing_reviewer_still_asks(self):
+        self.run_guard(["item", "get", "abc"], FAKE_VERDICT="fail", OP_GUARD_REVIEWER=str(self.fake_dir / "reviewer"))
+        self.assertEqual(self.kinds(), ["review", "dialog"])
+        self.assertIn("no verdict", self.events()[1]["dialog"])
+
+    def test_reviewer_cannot_read_secrets_through_the_guard(self):
+        out = self.run_guard(["read", "op://V/I/f"], OP_GUARD_REVIEWING="1", FAKE_DIALOG="Allow")
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(self.events(), [])
+
+    def test_missing_real_op_fails_clearly(self):
+        (self.fake_dir / "op").unlink()
+        out = self.run_guard(["whoami"])
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("no real `op` found", out.stderr)
+
+    def test_explicit_real_op_is_used(self):
+        other = Path(self.tmp.name) / "elsewhere"
+        other.mkdir()
+        (self.fake_dir / "op").rename(other / "op")
+        out = self.run_guard(["whoami"], OP_GUARD_REAL_OP=str(other / "op"))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.events(), [{"op": ["whoami"]}])
+
+
+if __name__ == "__main__":
+    unittest.main()

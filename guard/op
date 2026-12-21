@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""op guard: asks a person before an agent runs an `op` command that can print a secret.
+
+Install it as `op` in a folder that comes before the real `op` on PATH. Every call is passed to the real `op`
+unchanged, except one whose output can hold a secret value, made where no person is at a terminal (stdin is not a
+TTY, or an agent session marker is set). For those it shows a macOS dialog with the command, the command that
+started it, the folder and an optional second-model verdict, and runs `op` only if the person clicks Allow.
+It guards against mistakes by agents that mean well; an agent can still call the real `op` by its full path.
+See README.md next to this file.
+"""
+
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+DOC = "docs/agents-and-1password.md in 1password-tools"
+AGENT_MARKERS = ("CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID", "ORCA_AGENT_SESSION_ID")
+# Global flags that take a value, so the value isn't mistaken for a subcommand.
+VALUED_FLAGS = {"--account", "--config", "--encoding", "--format", "--session", "--cache-dir"}
+DIALOG_SECONDS = 300
+REVIEW_SECONDS = 30
+MAX_SHOWN = 1500
+
+
+def positionals(args):
+    """The words of the command (item, get, ...) without flags and flag values."""
+    words, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+        elif a.startswith("-"):
+            skip = a in VALUED_FLAGS
+        else:
+            words.append(a)
+    return words
+
+
+def format_json(args, env):
+    if env.get("OP_FORMAT", "").lower() == "json":
+        return True
+    for i, a in enumerate(args):
+        if a == "--format=json" or (a == "--format" and i + 1 < len(args) and args[i + 1] == "json"):
+            return True
+    return False
+
+
+def sensitive(args, env):
+    """Why this command's output can hold a secret value, or None when it can't."""
+    if any(a in ("-h", "--help") for a in args):
+        return None
+    words = positionals(args)
+    head = words[:2]
+    flags = {a.split("=", 1)[0] for a in args if a.startswith("--")}
+    if "--reveal" in flags:
+        return "--reveal prints concealed fields"
+    if "--no-masking" in flags:
+        return "--no-masking lets op run print secrets"
+    if head[:1] in (["read"], ["inject"]):
+        return f"op {head[0]} prints secret values"
+    if head == ["item", "get"]:
+        return "op item get can print secrets (--format json, --otp, --fields)"
+    if head == ["document", "get"]:
+        return "op document get prints a document's contents"
+    if head in (["item", "create"], ["item", "edit"]) and format_json(args, env):
+        return "the item's JSON includes secret values even without --reveal"
+    if "--raw" in flags and (head[:1] == ["signin"] or head == ["account", "add"]):
+        return "--raw prints a session token"
+    if head == ["service-account", "create"] or words[:3] == ["connect", "token", "create"]:
+        return "prints a new access token"
+    return None
+
+
+def agent_context(env):
+    """True when no person is typing at a terminal, or an agent session marker is set."""
+    return not os.isatty(0) or any(env.get(k) for k in AGENT_MARKERS)
+
+
+def real_op():
+    """The real op: OP_GUARD_REAL_OP, or the first `op` on PATH that isn't this file."""
+    if os.environ.get("OP_GUARD_REAL_OP"):
+        return os.environ["OP_GUARD_REAL_OP"]
+    me = Path(__file__).resolve()
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        p = Path(d or ".") / "op"
+        if p.is_file() and os.access(p, os.X_OK) and p.resolve() != me:
+            return str(p)
+    sys.exit("op guard: no real `op` found on PATH after the guard; set OP_GUARD_REAL_OP")
+
+
+def parent_command():
+    """The command line of the process that ran op, which shows pipes such as `| jq ...`."""
+    try:
+        out = subprocess.run(["ps", "-o", "command=", "-p", str(os.getppid())], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, timeout=5)
+        return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def clip(text):
+    return text if len(text) <= MAX_SHOWN else text[:MAX_SHOWN] + " ..."
+
+
+def review(command, parent, cwd, reason):
+    """A verdict ("RISKY: <why>") from the reviewer command in OP_GUARD_REVIEWER, or a note saying why there is
+    none. The reviewer explains first and labels last, so the label follows from the explanation."""
+    reviewer = os.environ.get("OP_GUARD_REVIEWER", "").strip()
+    if not reviewer:
+        return ""
+    prompt = (
+        "An AI agent wants to run a 1Password CLI command whose output can contain secret values "
+        f"({reason}). Decide from the text below whether any secret value (password, one-time code, TOTP seed, "
+        "Secret Key, token, note contents) would be printed where the agent can read it, even partly.\n"
+        "SAFE: op's output goes only into a filter that keeps field names, types, counts or yes/no, or to /dev/null.\n"
+        "RISKY: anything that can print raw JSON or a value, including head, cat, tee, or no filter at all.\n"
+        "UNSURE: you can't tell from the text.\n\n"
+        "Reply with exactly two lines. Line 1: one sentence, at most 25 words, saying what would be printed. "
+        "Line 2: only the word SAFE, RISKY or UNSURE.\n\n"
+        f"op command: {command}\nStarted by: {parent or '(unknown)'}\nFolder: {cwd}\n"
+    )
+    env = dict(os.environ, OP_GUARD_REVIEWING="1")
+    try:
+        out = subprocess.run(shlex.split(reviewer), input=prompt, capture_output=True, text=True, env=env,
+                             timeout=REVIEW_SECONDS)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return f"(no verdict: reviewer failed: {type(e).__name__})"
+    lines = [l.strip() for l in out.stdout.splitlines() if l.strip()]
+    if out.returncode != 0 or not lines:
+        return f"(no verdict: reviewer exited {out.returncode})"
+    found = re.findall(r"\b(SAFE|RISKY|UNSURE)\b", lines[-1].upper())
+    label = found[-1] if len(set(found)) == 1 else "UNSURE"
+    why = re.sub(r"^line 1:\s*", "", lines[0], flags=re.I)[:200] if len(lines) > 1 else "(no explanation given)"
+    return f"{label}: {why}"
+
+
+def ask(message):
+    """Show a dialog; True only if the person clicks Allow. The message is passed as an argument, not as code."""
+    osascript = shutil.which("osascript")
+    if not osascript:
+        print("op guard: can't ask (no osascript, so not macOS); denying", file=sys.stderr)
+        return False
+    script = (
+        "on run argv\n"
+        f'display dialog (item 1 of argv) with title "op guard" buttons {{"Deny", "Allow"}} '
+        f'default button "Deny" cancel button "Deny" giving up after {DIALOG_SECONDS}\n'
+        'if gave up of result then return "Deny"\n'
+        "return button returned of result\n"
+        "end run"
+    )
+    try:
+        out = subprocess.run([osascript, "-e", script, message], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, timeout=DIALOG_SECONDS + 30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and out.stdout.strip() == "Allow"
+
+
+def main():
+    args = sys.argv[1:]
+    env = os.environ
+    op = real_op()
+    reason = sensitive(args, env)
+    if reason and env.get("OP_GUARD_REVIEWING"):
+        print("op guard: the reviewer may not run op commands that print secrets; denied", file=sys.stderr)
+        sys.exit(1)
+    if reason and agent_context(env):
+        command = shlex.join(["op"] + args)
+        parent = parent_command()
+        cwd = os.getcwd()
+        agent = next((k for k in AGENT_MARKERS if env.get(k)), "none set (no terminal)")
+        verdict = review(command, parent, cwd, reason)
+        message = clip(
+            f"An agent wants to run a command that can print secrets: {reason}.\n\n"
+            f"Command:\n{command}\n\nStarted by:\n{parent or '(unknown)'}\n\nFolder: {cwd}\nAgent marker: {agent}"
+            + (f"\n\nReviewer: {verdict}" if verdict else "")
+        )
+        if not ask(message):
+            print(f"op guard: denied `{clip(command)}` ({reason}). Work from metadata (op item list) and read "
+                  f"secret values only inside a script that prints nothing secret; see {DOC}.", file=sys.stderr)
+            sys.exit(1)
+    os.execv(op, [op] + args)
+
+
+if __name__ == "__main__":
+    main()
