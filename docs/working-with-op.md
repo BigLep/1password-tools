@@ -44,7 +44,7 @@ What I learned about `op` (version 2.43, December 2026) while sorting and de-dup
 
 ## Letting an agent do the work without seeing secrets
 
-What worked:
+What an agent with `op` can see, and the other ways to let agents near 1Password, are in [agents-and-1password.md](agents-and-1password.md). What worked here:
 
 - **Metadata only.** The agent works from `op item list` output. Secret values are read only inside a script that compares or checks them in memory and prints nothing secret: password equality as letters, TOTP present yes or no.
 - **People type secrets.** You type every password and Secret Key, including other family members' (`opfam signin` in your own terminal). The agent only ever gets a session token, but that token reads every secret in the member's vaults until it has been idle for 30 minutes, so the agent's script discipline, not the token, is what keeps secrets out of its context.
