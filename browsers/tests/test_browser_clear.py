@@ -312,6 +312,40 @@ class BrowserClearTest(unittest.TestCase):
         self.assertEqual(len(users(self.personal)), 4)
         self.assertEqual(self.rows()["https://www.example.com/login"]["action"], "delete")
 
+    def test_username_differing_only_in_case_is_kept_for_review(self):
+        self.op.items_by_account["my.1password.com"].append(item("sh", "Shop", "https://shop.example.net", "Alex"))
+        self.run_cmd("plan", self.plan, "--account", "my.1password.com", "--skip", "Family", "--delete-unmatched")
+        shop = self.rows()["https://shop.example.net/"]
+        self.assertEqual(shop["action"], "keep", "the browser's 'alex' may be a different account from 'Alex'")
+        self.assertIn("different username case: Shop", shop["note"])
+        self.assertEqual(shop["op_item_id"], "")
+
+    def test_failed_integrity_check_fails_the_rows(self):
+        self.plan_default()
+        real_connect = sqlite3.connect
+
+        class Corrupt:
+            def __init__(self, con):
+                self.con = con
+
+            def execute(self, sql, *args):
+                if sql == "pragma quick_check":
+                    return real_connect(":memory:").execute("select '*** in database main *** Page 5: corrupt'")
+                return self.con.execute(sql, *args)
+
+            def backup(self, target, **kwargs):
+                return self.con.backup(getattr(target, "con", target), **kwargs)
+
+            def __getattr__(self, name):  # everything else goes to the real connection
+                return getattr(self.con, name)
+
+        with mock.patch.object(clear.sqlite3, "connect", lambda *a, **k: Corrupt(real_connect(*a, **k))):
+            out = self.run_cmd("apply", self.plan, "--yes")
+        self.assertEqual(self.code, 1)
+        self.assertIn("integrity check failed after deleting (*** in database main *** Page 5: corrupt)", out)
+        self.assertIn(".bak-clear-", out, "names the backup")
+        self.assertEqual(self.rows()["https://www.example.com/login"]["action"], "delete", "not marked done")
+
     def test_rerun_after_a_stop_before_the_plan_was_saved(self):
         self.plan_default()
         with mock.patch.object(clear, "save", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):

@@ -90,7 +90,7 @@ def scan(tmpdir, browsers):
 
 
 def key_of(r):
-    return b2o.site_key(r["url"]), r["username"].lower()
+    return b2o.site_key(r["url"]), r["username"]
 
 
 def save(path, rows):
@@ -107,15 +107,17 @@ def label_of(r):
 
 
 def cmd_plan(args):
-    have = {}
+    have, have_any_case = {}, {}
     for account in args.account or [b2o.DEFAULT_ACCOUNT]:
         ok, out, err = b2o.op(["item", "list", "--categories", "Login", "--format", "json"], account)
         if not ok:
             sys.exit(f"op item list failed for {account}: {err}")
         for i in json.loads(out):
-            user = (i.get("additional_information") or "").lower()
+            user = i.get("additional_information") or ""
             for u in i.get("urls") or []:
-                have.setdefault((b2o.site_key(u.get("href") or ""), user), (i, account))
+                site = b2o.site_key(u.get("href") or "")
+                have.setdefault((site, user), (i, account))
+                have_any_case.setdefault((site, user.lower()), (i, account))
 
     skip = set(args.skip)
     rows = []
@@ -124,6 +126,9 @@ def cmd_plan(args):
         for n, r in enumerate(scan(tmp, wanted), 1):
             r["row"] = str(n)
             hit = have.get(key_of(r))
+            # Usernames match exactly: on a site where "Alex" and "alex" are different accounts, a login 1Password
+            # has only under the other case must not be deleted as if it were backed up.
+            near = None if hit else have_any_case.get((key_of(r)[0], r["username"].lower()))
             how = "file" if r["synced"] == "no" else "browser"
             if r["profile_name"] in skip or r["profile_dir"] in skip:
                 r.update(action="keep", note="--skip")
@@ -131,6 +136,9 @@ def cmd_plan(args):
                 item, account = hit
                 r.update(action="delete", how=how, note=f"in 1Password: {item['title']}", op_item_id=item["id"],
                          op_account=account)
+            elif near and not r["url"].startswith("android://"):
+                r.update(action="keep", note=f"in 1Password only with a different username case: {near[0]['title']} "
+                         "(change to delete if it is the same account)")
             elif args.delete_unmatched:
                 r.update(action="delete", how=how, note=UNMATCHED)
             else:
@@ -213,8 +221,10 @@ def delete_rows(db, rows):
         except BaseException:
             con.execute("rollback")
             raise
-        if con.execute("pragma quick_check").fetchone()[0] != "ok":
-            print(f"  WARNING {db}: SQLite's integrity check failed after deleting; the backup is {bak}")
+        check = con.execute("pragma quick_check").fetchone()[0]
+        if check != "ok":
+            why = f"SQLite's integrity check failed after deleting ({check[:200]}); the backup is {bak}"
+            return gone, {**errors, **{r["row"]: why for r in todo}}, bak
         left = [r for r in todo if con.execute("select 1 from logins where id = ?", (int(r["login_id"]),)).fetchone()]
         for r in left:
             errors[r["row"]] = "still there after deleting"
