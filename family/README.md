@@ -15,7 +15,7 @@ Cleaning up a family's passwords means reading more than your own vaults: each m
 Signing in to a 1Password account on a new device takes both the account password and the Secret Key; neither alone is enough ([1Password](https://support.1password.com/secret-key-security/)). That protection only holds while they are kept apart, so keep them where different things can read them:
 
 - **Secret Keys** in your own 1Password, where `signin` reads them with Touch ID.
-- **Passwords** somewhere no script can read, from which you paste them at `signin`. On macOS the Passwords app works; see [working with op](../docs/working-with-op.md) for why the login keychain doesn't.
+- **Passwords** somewhere scripts can't read, from which you paste them at `signin`. On macOS the Passwords app is better than the login keychain; see [working with op](../docs/working-with-op.md#accounts) for what was checked.
 
 If a member's password is already in your 1Password next to their Secret Key, emptying the field isn't enough: 1Password keeps the old value in the item's password history, which `op` returns. Empty it, then replace the item with [`items/item-renew.py`](../items/README.md).
 
@@ -43,7 +43,7 @@ Your own `op` doesn't do this because it uses the desktop app, which keeps your 
 
 ## What is stored, where, and for how long
 
-On macOS everything lives on a small RAM disk that `signin` creates at `/Volumes/opfam`. Nothing on it reaches the SSD, Time Machine or local snapshots, a restart erases it, and `teardown` wipes it by ejecting it. `signin` formats it owned by you with mode 700 and mounts it with ownership on (macOS otherwise mounts disk images with ownership off, which would let other accounts on the Mac read it), checks that took, adds a `.metadata_never_index` file to keep Spotlight out, and marks it with a `.opfam` file. None of this needs admin rights. Setting `OP_FAMILY_DIR` uses an ordinary folder instead (mode 700, also marked), which is required off macOS.
+On macOS everything lives on a small RAM disk that `signin` creates at `/Volumes/opfam`. Nothing on it reaches Time Machine or local snapshots, a restart erases it, and `teardown` wipes it by ejecting it. `signin` formats it owned by you with mode 700 and mounts it with ownership on (macOS otherwise mounts disk images with ownership off, which would let other accounts on the Mac read it), checks that took, adds a `.metadata_never_index` file to keep Spotlight out, and marks it with a `.opfam` file. None of this needs admin rights. ASSUMPTION, not checked: like any memory, the RAM disk's pages can be written to macOS's swap, which is encrypted. Setting `OP_FAMILY_DIR` uses an ordinary folder instead (mode 700, also marked), which is required off macOS.
 
 | What | Where | Who can read it | Until |
 |---|---|---|---|
@@ -65,9 +65,14 @@ What that means:
 
 ## Day to day
 
+Give an agent a member's snapshot, not their session: sign in, save the list, tear down, and let the agent plan from the file.
+
 ```
-family/opfam alex item list --vault <vault ID> --format json
+family/opfam alex item list --format json | jq 'map(if .category == "LOGIN" then . else del(.additional_information) end)' > alex-snapshot.json
+family/opfam teardown
 ```
+
+To apply a plan you have reviewed, sign in again, run the apply tool yourself, and tear down. Each member's session can read everything in their vaults, Private included, so keep it open only while you need it.
 
 Every member's own vault is called `Private`, so pass vault IDs (from `vault list`), not names.
 
