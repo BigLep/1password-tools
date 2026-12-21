@@ -5,5 +5,5 @@ cd "$(dirname "$0")"
 zsh -n family/opfam
 for suite in authenticators browsers family guard items; do
   echo "== $suite"
-  uv run --no-project --python 3.12 --with cryptography python -I -m unittest discover -s "$suite/tests"
+  uv run --no-project --python 3.15 --with cryptography==51.0.1 python -I -m unittest discover -s "$suite/tests"
 done

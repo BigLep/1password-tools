@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.9"
-# dependencies = ["cryptography>=42"]
+# requires-python = ">=3.15"
+# dependencies = ["cryptography==51.0.1"]
 # ///
 """Copy saved passwords from Chrome, Brave and Dia profiles (macOS) into 1Password.
 

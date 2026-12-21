@@ -30,7 +30,7 @@ Passwords from LastPass and Apple Passwords need no tools here. Use 1Password's 
 
 ## Requirements
 
-macOS, the 1Password CLI `op` (signed in), and [uv](https://docs.astral.sh/uv/) (or Python 3.9+ with `cryptography` for the scripts that decrypt). `opfam` is a zsh script.
+macOS, the 1Password CLI `op` (signed in), and [uv](https://docs.astral.sh/uv/) (or Python 3.15+ with `cryptography` 51.0.1 for the scripts that decrypt; uv installs the exact versions and hashes in each script's committed `.lock` file). `opfam` is a zsh script.
 
 ## Tests
 

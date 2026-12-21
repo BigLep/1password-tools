@@ -35,7 +35,7 @@ Run `./test.sh` before every commit; CI runs the same script. It needs [uv](http
 
 - Every safety guard (confirmation, redaction, stdin, rerun, file modes) has a test that fails when the guard is removed. Check that by breaking the guard once.
 - Tests replace `op`, the keychain and browser profiles with fakes, and use synthetic secrets: one distinct secret per case, so a swapped or truncated secret fails.
-- Python dependencies are declared in each script's `# /// script` header and run through `uv`. Keep the scripts to the standard library plus `cryptography`.
+- Python dependencies are declared in each script's `# /// script` header, pinned to an exact version, and locked with hashes (`uv lock --script <script>`, committed as `<script>.lock`); `test.sh` pins the same version. Keep the scripts to the standard library plus `cryptography`. GitHub Actions are pinned to a commit SHA, with the release tag in a comment.
 
 ## Commits
 

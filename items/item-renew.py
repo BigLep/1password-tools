@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.9"
+# requires-python = ">=3.15"
 # ///
 """Replace 1Password items with fresh copies that carry no password history.
 

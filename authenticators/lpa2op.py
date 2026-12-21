@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.9"
-# dependencies = ["cryptography"]
+# requires-python = ">=3.15"
+# dependencies = ["cryptography==51.0.1"]
 # ///
 """Copy TOTP codes from an authenticator export into 1Password logins.
 
