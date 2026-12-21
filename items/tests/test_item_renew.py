@@ -287,6 +287,17 @@ class ItemRenewTest(unittest.TestCase):
         self.assertIn("SKIP  bad1: op's output was not an item", text)
         self.assertEqual(len(fake.creates), 1)
 
+    def test_item_missing_category_or_vault_is_skipped_without_stopping_the_rest(self):
+        no_category, no_vault = login("bad1"), login("bad2")
+        del no_category["category"]
+        del no_vault["vault"]["id"]
+        fake = FakeOp([no_category, no_vault, login()])
+        text = self.run_cmd(fake, "bad1", "bad2", "old1", "--no-passkey")
+        self.assertEqual(self.code, 1)
+        self.assertIn("SKIP  bad1: op's output was not an item", text)
+        self.assertIn("SKIP  bad2: op's output was not an item", text)
+        self.assertEqual(len(fake.creates), 1)
+
     def test_unknown_item_is_skipped(self):
         fake = FakeOp([])
         text = self.run_cmd(fake, "nope", "--no-passkey")
