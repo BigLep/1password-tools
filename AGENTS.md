@@ -10,7 +10,7 @@ Rules for the code:
 
 - **Memory only.** A secret never reaches disk: no temporary files, caches, logs, plan files, test fixtures or debug output. The only exception is what `op` itself writes, and each such case is documented where it happens (see [family/README.md](family/README.md) for the Secret Keys `op account add` stores).
 - **Metadata out.** Print and write only metadata (titles, hosts, usernames, item IDs, counts). Pass anything `op` prints on failure through redaction before showing it.
-- **Typed by a person.** Passwords and Secret Keys are typed by the person running the tool, read with `getpass`, which fails closed when input can't be hidden. They are never arguments or environment variables.
+- **Typed by a person.** Passwords and Secret Keys are typed by the person running the tool, read with `getpass`, which fails closed when input can't be hidden. They are never arguments or environment variables. One exception: `opfam signin` reads another member's Secret Key from the person's own 1Password with `op read` (Touch ID) and hands it to `op account add` in `OP_SECRET_KEY`, the only route `op` offers besides typing; [family/README.md](family/README.md) documents it. Passwords are always typed.
 - **Into `op` safely.**
   - Run `op` with an empty stdin (`stdin=subprocess.DEVNULL`), except when sending a template to `op item create`.
   - Edit items with field flags only; a template sent to `op item edit` replaces the whole item, passkeys included.
@@ -18,7 +18,7 @@ Rules for the code:
 - **Session tokens** go to `op` in the `OP_SESSION_<shorthand>` environment variable (what `op` reads; a plain `OP_SESSION` is ignored), never as `--session` on the command line.
 - **Secret Keys** `op` writes to its config during manual sign-in are removed as soon as sign-in finishes.
 - **Files the tools write** (plans) are created with mode 600, and replaced in one step (write a temporary file, then rename).
-- **Reversible by default.** Every change to a vault goes plan, then human review, then apply. `apply` confirms first, marks each row done in the plan as soon as it is written so a rerun skips it, refuses unknown input, and exits nonzero if anything failed. Document the moment that marking can't cover (a stop between the write and saving the plan) in the tool's README. Prefer archiving to deleting.
+- **Reversible by default.** Every change to a vault goes plan, then human review, then apply. `apply` confirms first, marks each row done in the plan as soon as it is written so a rerun skips it, refuses unknown input, and exits nonzero if anything failed. Document the moment that marking can't cover (a stop between the write and saving the plan) in the tool's README. Prefer archiving to deleting. One exception: `items/item-renew.py` takes item IDs and confirms each run instead of keeping a plan, and deletes rather than archives, because archived items keep the password history it exists to drop. It checks each copy before deleting the old item and prints both IDs, and its README documents what a rerun after a stop does.
 
 When you are an agent working on this repo:
 
