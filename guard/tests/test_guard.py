@@ -148,7 +148,7 @@ class GuardTest(unittest.TestCase):
         for args in HARMLESS:
             with self.subTest(args=args):
                 self.log.unlink(missing_ok=True)
-                out = self.run_guard(args)
+                out = self.run_guard(args, FAKE_OP_STDOUT="[]")  # valid output for item list's JSON filter
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertEqual(self.events(), [{"op": args}])
 
@@ -185,9 +185,23 @@ class GuardTest(unittest.TestCase):
         out = self.run_guard_from_terminal(["item", "list", "--format", "json"], FAKE_OP_STDOUT=json.dumps(items))
         self.assertIn("NOTE-FIRST-LINE-5", out.stdout)
 
-    def test_item_list_output_that_is_not_json_passes_unchanged(self):
-        out = self.run_guard(["item", "list", "--format", "json"], FAKE_OP_STDOUT="[ERROR] not signed in")
-        self.assertEqual(out.stdout, "[ERROR] not signed in\n")
+    def test_item_list_output_that_cannot_be_filtered_is_withheld(self):
+        truncated = '[{"id": "2", "category": "SECURE_NOTE", "additional_information": "NOTE-FIRST-LINE-5"}'
+        for shown in (truncated, '{"category": "SECURE_NOTE", "additional_information": "NOTE-FIRST-LINE-5"}',
+                      '["NOTE-FIRST-LINE-5"]'):
+            with self.subTest(shown=shown):
+                out = self.run_guard(["item", "list", "--format", "json"], FAKE_OP_STDOUT=shown)
+                self.assertEqual(out.returncode, 1)
+                self.assertEqual(out.stdout, "")
+                self.assertNotIn("NOTE-FIRST-LINE-5", out.stderr)
+                self.assertIn("withheld", out.stderr)
+
+    def test_item_list_json_is_filtered_whatever_the_case_of_json(self):
+        items = [{"id": "2", "category": "SECURE_NOTE", "additional_information": "NOTE-FIRST-LINE-5"}]
+        for args in (["item", "list", "--format", "JSON"], ["item", "list", "--format=Json"]):
+            with self.subTest(args=args):
+                out = self.run_guard(args, FAKE_OP_STDOUT=json.dumps(items))
+                self.assertNotIn("NOTE-FIRST-LINE-5", out.stdout)
 
     def test_exit_code_of_the_real_op_is_kept(self):
         out = self.run_guard(["vault", "list"], FAKE_OP_EXIT="7")

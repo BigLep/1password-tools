@@ -52,8 +52,8 @@ def positionals(args):
 def format_json(args, env):
     if env.get("OP_FORMAT", "").lower() == "json":
         return True
-    for i, a in enumerate(args):
-        if a == "--format=json" or (a == "--format" and i + 1 < len(args) and args[i + 1] == "json"):
+    for i, a in enumerate(args):  # matched in any case, in case op accepts JSON as well as json
+        if a.lower() == "--format=json" or (a == "--format" and i + 1 < len(args) and args[i + 1].lower() == "json"):
             return True
     return False
 
@@ -130,13 +130,15 @@ def needs_asking(args, env):
 def summaries_dropped(out):
     """`op item list --format json` output without the per-category summary (`additional_information`) of anything
     but logins: for a Secure Note it is the note's first line, for a passport its number (observed). A login's is its
-    username. Output that isn't a JSON list is returned unchanged."""
+    username. Output that isn't a JSON list of items (truncated, say) can't be filtered, so it is withheld: None."""
+    if not out.strip():
+        return out
     try:
         items = json.loads(out)
     except ValueError:
-        return out
-    if not isinstance(items, list):
-        return out
+        return None
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        return None
     for item in items:
         if isinstance(item, dict) and item.get("category") != "LOGIN":
             item.pop("additional_information", None)
@@ -283,7 +285,12 @@ def main():
             sys.exit(1)
     if agent_context(env) and positionals(args)[:2] == ["item", "list"] and format_json(args, env):
         out = subprocess.run([op] + args, stdout=subprocess.PIPE, text=True)
-        sys.stdout.write(summaries_dropped(out.stdout))
+        filtered = summaries_dropped(out.stdout)
+        if filtered is None:
+            print("op guard: op item list's output was not a JSON list of items, so it couldn't be filtered and was "
+                  "withheld", file=sys.stderr)
+            sys.exit(out.returncode or 1)
+        sys.stdout.write(filtered)
         sys.exit(out.returncode)
     os.execv(op, [op] + args)
 
