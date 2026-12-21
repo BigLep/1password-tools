@@ -124,12 +124,18 @@ def renew(item, account, delete_old):
     """Copy one item, check the copy, optionally delete the old one. Returns True on success."""
     secrets = secrets_of(item)
     vault = item["vault"]["id"]
+    conflicts = 0
     for attempt in range(4):  # 1Password sometimes answers 409 Conflict to quick successive writes
         ok, out, err = op(["item", "create", "--vault", vault, "--format", "json", "-"], account,
                           stdin=json.dumps(template(item)))
         if ok or "Conflict" not in err:
             break
+        conflicts += 1
         time.sleep(2 * (attempt + 1))
+    if conflicts:
+        # A Conflict answer doesn't say whether that attempt's item was saved anyway.
+        print(f"  NOTE  {label_of(item)}: op answered Conflict {conflicts} times before this result; check the vault "
+              "for an extra copy with the same title")
     if not ok:
         print(f"  FAIL  {label_of(item)}: create failed: {redact(err, secrets)}")
         return False
@@ -144,8 +150,12 @@ def renew(item, account, delete_old):
     if not ok:
         print(f"  FAIL  could not read back {new_id}: {redact(err, secrets)}; old item kept")
         return False
-    new = json.loads(out)
-    diff, renamed = differences(item, new), relabelled(item, new)
+    try:
+        new = json.loads(out)
+        diff, renamed = differences(item, new), relabelled(item, new)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        print(f"  FAIL  could not read back {new_id}: op's output was not an item; old item kept, check the copy in the app")
+        return False
     out = new = None
     if diff:
         print(f"  FAIL  copy {new_id} differs from the old item: {'; '.join(diff)}. Both kept; check them in the app.")
@@ -178,11 +188,19 @@ def main():
     for item_id in dict.fromkeys(args.ids):
         ok, out, err = op(["item", "get", item_id, "--format", "json"], args.account)
         if not ok:
+            # Shown as is: the item wasn't read, so this process holds none of its values to leak or to redact.
             print(f"  SKIP  {item_id}: {err}")
             refused += 1
             continue
-        item = json.loads(out)
-        out = None
+        try:
+            item = json.loads(out)
+            item["category"], item["vault"]["id"]
+        except (ValueError, KeyError, TypeError):
+            print(f"  SKIP  {item_id}: op's output was not an item")
+            refused += 1
+            continue
+        finally:
+            out = None
         why = refusal(item)
         if why:
             print(f"  SKIP  {label_of(item)}: {why}")

@@ -52,9 +52,13 @@ class FakeOp:
     fail_create: the create fails, echoing every secret in the template, as a worst case for leaks.
     """
 
-    def __init__(self, items, mangle=None, fail_create=False, fail_delete=False):
+    def __init__(self, items, mangle=None, fail_create=False, fail_delete=False, echo="ascii", readback=None):
+        """echo: how a failed create echoes the template: "ascii" (JSON with \\u escapes), "unicode" (JSON
+        without them) or "raw" (each value as is). readback: "fail" (reading the new copy fails, echoing its
+        password) or "garbage" (reading it prints something that isn't an item)."""
         self.items = {i["id"]: i for i in items}
         self.mangle, self.fail_create, self.fail_delete = mangle, fail_create, fail_delete
+        self.echo, self.readback = echo, readback
         self.creates, self.deletes, self.calls = [], [], []
 
     def __call__(self, argv, input=None, stdin=None, capture_output=True, text=True):
@@ -66,6 +70,11 @@ class FakeOp:
         if args[:2] == ["item", "get"]:
             assert input is None, "item get must not get a template"
             item = self.items.get(args[2])
+            if item and args[2].startswith("new") and self.readback == "fail":
+                pw = next(f["value"] for f in item["fields"] if f["id"] == "password")
+                return subprocess.CompletedProcess(argv, 1, "", "[ERROR] could not read item, password " + pw)
+            if item and args[2].startswith("new") and self.readback == "garbage":
+                return subprocess.CompletedProcess(argv, 0, "<html>not json", "")
             if not item:
                 return subprocess.CompletedProcess(argv, 1, "", f"[ERROR] \"{args[2]}\" isn't an item")
             return subprocess.CompletedProcess(argv, 0, json.dumps(item), "")
@@ -74,7 +83,9 @@ class FakeOp:
             t = json.loads(input)
             self.creates.append((args, t))
             if self.fail_create:
-                return subprocess.CompletedProcess(argv, 1, "", "[ERROR] bad template: " + json.dumps(t))
+                shown = {"ascii": json.dumps(t), "unicode": json.dumps(t, ensure_ascii=False),
+                         "raw": " ".join(str(f.get("value", "")) for f in t["fields"])}[self.echo]
+                return subprocess.CompletedProcess(argv, 1, "", "[ERROR] bad template: " + shown)
             new = copy.deepcopy(t)
             if self.mangle:
                 self.mangle(new)
@@ -215,14 +226,33 @@ class ItemRenewTest(unittest.TestCase):
         self.assertIn("still has password history", text)
         self.assertEqual(fake.deletes, [])
 
-    def test_create_errors_are_redacted(self):
-        unicode_item = login()
-        unicode_item["fields"][2]["value"] = SECRETS[6] + " café \"quoted\""
-        fake = FakeOp([unicode_item], fail_create=True)
+    def test_create_errors_are_redacted_in_every_spelling(self):
+        for echo in ("ascii", "unicode", "raw"):
+            with self.subTest(echo=echo):
+                item = login()
+                item["fields"][2]["value"] = SECRETS[6] + " café \"quoted\""
+                fake = FakeOp([item], fail_create=True, echo=echo)
+                text = self.run_cmd(fake, "old1", "--no-passkey", "--delete-old")
+                self.assertEqual(self.code, 1)
+                self.assertIn("<secret>", text)
+                self.assertNotIn("café", text)
+                self.assertEqual(fake.deletes, [])
+
+    def test_failed_read_back_keeps_both_items_and_is_redacted(self):
+        fake = FakeOp([login()], readback="fail")
         text = self.run_cmd(fake, "old1", "--no-passkey", "--delete-old")
         self.assertEqual(self.code, 1)
+        self.assertIn("could not read back new1", text)
         self.assertIn("<secret>", text)
-        self.assertNotIn("café", text)
+        self.assertEqual(fake.deletes, [])
+        self.assertEqual(set(fake.items), {"old1", "new1"})
+
+    def test_read_back_that_is_not_an_item_fails_that_item_only(self):
+        fake = FakeOp([login(), login("old2")], readback="garbage")
+        text = self.run_cmd(fake, "old1", "old2", "--no-passkey", "--delete-old")
+        self.assertEqual(self.code, 1)
+        self.assertEqual(text.count("op's output was not an item"), 2, "the second item is still tried")
+        self.assertIn("0 renewed, 2 failed", text)
         self.assertEqual(fake.deletes, [])
 
     def test_a_failed_delete_is_reported(self):
@@ -230,6 +260,32 @@ class ItemRenewTest(unittest.TestCase):
         text = self.run_cmd(fake, "old1", "--no-passkey", "--delete-old")
         self.assertEqual(self.code, 1)
         self.assertIn("could not delete old item old1", text)
+
+    def test_conflict_retries_warn_about_a_possible_extra_copy(self):
+        fake = FakeOp([login()])
+        real_call, answers = fake.__call__, iter([True])
+
+        def conflict_once(argv, **kw):
+            if argv[1:3] == ["item", "create"] and next(answers, False):
+                return subprocess.CompletedProcess(argv, 1, "", "[ERROR] (409) Conflict")
+            return real_call(argv, **kw)
+        text = self.run_cmd(conflict_once, "old1", "--no-passkey")
+        self.assertIsNone(self.code)
+        self.assertIn("answered Conflict 1 times", text)
+        self.assertEqual(len(fake.creates), 1)
+
+    def test_item_that_isnt_json_is_skipped_without_stopping_the_rest(self):
+        fake = FakeOp([login()])
+        real_call = fake.__call__
+
+        def garbled(argv, **kw):
+            if argv[1:4] == ["item", "get", "bad1"]:
+                return subprocess.CompletedProcess(argv, 0, "<html>", "")
+            return real_call(argv, **kw)
+        text = self.run_cmd(garbled, "bad1", "old1", "--no-passkey")
+        self.assertEqual(self.code, 1)
+        self.assertIn("SKIP  bad1: op's output was not an item", text)
+        self.assertEqual(len(fake.creates), 1)
 
     def test_unknown_item_is_skipped(self):
         fake = FakeOp([])
