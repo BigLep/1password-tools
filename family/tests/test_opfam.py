@@ -116,7 +116,7 @@ class OpfamTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def opfam(self, *args, mode="ok"):
-        return subprocess.run(["zsh", str(OPFAM), *args], env={**self.env, "FAKE_OP_MODE": mode},
+        return subprocess.run(["zsh", "-f", str(OPFAM), *args], env={**self.env, "FAKE_OP_MODE": mode},
                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
     def signin(self, member, mode="ok"):
