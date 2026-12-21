@@ -67,8 +67,12 @@ ensure_ramdisk() {
   # Format it owned by you with mode 700, and mount it with ownership on: macOS otherwise mounts disk images with
   # ownership off, which would let other accounts on this Mac read the files whatever their permissions. Neither
   # step needs admin rights. Check it all took before storing anything.
-  newfs_hfs -U "$(id -u)" -G "$(id -g)" -M 700 -v opfam "$dev" >/dev/null
-  diskutil mount -mountOptions owners "$dev" >/dev/null
+  if ! newfs_hfs -U "$(id -u)" -G "$(id -g)" -M 700 -v opfam "$dev" >/dev/null \
+      || ! diskutil mount -mountOptions owners "$dev" >/dev/null; then
+    diskutil eject "$dev" >/dev/null 2>&1 || true
+    echo "Could not format or mount the RAM disk, so nothing was stored." >&2
+    exit 1
+  fi
   if ! diskutil info "$RAMDISK" | grep -qE 'Owners: +Enabled' || [[ "$(stat -f '%u %Lp' "$RAMDISK")" != "$(id -u) 700" ]]; then
     diskutil eject "$dev" >/dev/null 2>&1 || true
     echo "Could not make the RAM disk private to you (ownership on, mode 700), so nothing was stored." >&2
@@ -128,7 +132,8 @@ if [[ "$1" == teardown ]]; then
     # Ejecting the RAM disk discards everything on it at once.
     diskutil eject "$RAMDISK" >/dev/null || { echo "Could not eject $RAMDISK; eject it in Finder." >&2; exit 1; }
   else
-    rm -f -- "$SESSIONS"/*(N) "$SESSIONS"/.*(N) "$CONFIG/config" "$MARKER"
+    # Plain files only (N. globs): anything else stays, and the check below lists it.
+    rm -f -- "$SESSIONS"/*(N.) "$SESSIONS"/.*(N.) "$CONFIG/config" "$MARKER"
     rmdir -- "$SESSIONS" "$CONFIG" "$DIR" 2>/dev/null || true
   fi
   if [[ -e "$DIR" ]]; then

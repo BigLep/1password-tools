@@ -42,11 +42,15 @@ elif "add" in args:
     cfg["accounts"].append({"shorthand": opt("--shorthand"), "email": opt("--email"), "url": opt("--address"),
                             "accountKey": os.environ.get("OP_SECRET_KEY", "")})
     json.dump(cfg, open(config, "w"))
+    if mode == "add-then-fail":  # the account (and its Secret Key) is saved, then authentication fails
+        sys.exit("[ERROR] sign-in failed")
     if mode == "add-no-token":
         pass
     elif "--signin" in args and "--raw" in args:
         print("token-" + opt("--shorthand"))
 elif "signin" in args:
+    if mode == "add-then-fail":
+        sys.exit("[ERROR] sign-in failed")
     print("token-" + opt("--account"))
 elif "forget" in args:
     pass
@@ -99,7 +103,8 @@ class OpfamTest(unittest.TestCase):
         (bin_dir / "op").chmod(0o755)
         (bin_dir / "diskutil").write_text(FAKE_DISKUTIL)
         (bin_dir / "diskutil").chmod(0o755)
-        (bin_dir / "newfs_hfs").write_text("#!/bin/sh\necho \"{\\\"newfs_hfs\\\": \\\"$*\\\"}\" >> \"$FAKE_OP_LOG\"\n")
+        (bin_dir / "newfs_hfs").write_text("#!/bin/sh\necho \"{\\\"newfs_hfs\\\": \\\"$*\\\"}\" >> \"$FAKE_OP_LOG\"\n"
+                                             "[ -z \"$FAKE_NEWFS_FAIL\" ]\n")
         (bin_dir / "newfs_hfs").chmod(0o755)
         self.volumes = root / "Volumes"
         self.volumes.mkdir()
@@ -161,6 +166,14 @@ class OpfamTest(unittest.TestCase):
         self.assertEqual(self.calls()[-1]["argv"][-4:], ["signin", "--account", "alex", "--raw"])
         self.assertEqual((self.dir / "sessions" / "alex").read_text().strip(), token("alex"))
         self.assertNotIn(SECRET_KEY, self.config_text())
+
+    def test_secret_key_is_removed_when_signin_fails_after_op_saved_it(self):
+        r = self.signin("alex", mode="add-then-fail")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(SECRET_KEY, json.dumps([c["env"] for c in self.calls()]), "op was given the key")
+        self.assertNotIn(SECRET_KEY, self.config_text())
+        self.assertNotIn(SECRET_KEY, r.stdout + r.stderr)
+        self.assertEqual(os.listdir(self.dir / "sessions"), [])
 
     def test_failed_signin_saves_nothing(self):
         r = self.signin("alex", mode="fail")
@@ -249,6 +262,16 @@ class OpfamTest(unittest.TestCase):
         self.assertIn("notes.txt", r.stderr)
         self.assertEqual(os.listdir(self.dir), ["notes.txt"])
 
+    def test_teardown_reports_a_folder_left_in_sessions_instead_of_stopping(self):
+        self.signin("alex")
+        (self.dir / "sessions" / "stray").mkdir()
+        r = self.opfam("teardown")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Left", r.stderr)
+        self.assertIn("stray", r.stderr)
+        self.assertFalse((self.dir / "sessions" / "alex").exists(), "the token file is still deleted")
+        self.assertFalse((self.dir / "config" / "config").exists())
+
     def test_teardown_refuses_a_folder_opfam_did_not_create(self):
         (self.dir / "config").mkdir(parents=True)
         (self.dir / "config" / "config").write_text("someone else's")
@@ -296,6 +319,16 @@ class OpfamTest(unittest.TestCase):
         self.assertIn("Could not make the RAM disk private", r.stderr)
         self.assertEqual(self.diskutil_calls()[-1][0], "eject")
         self.assertFalse(self.dir.exists())
+        self.assertNotIn("add", [a for c in self.calls() if "argv" in c for a in c["argv"]])
+
+    @unittest.skipUnless(sys.platform == "darwin", "the RAM disk is macOS only")
+    def test_ramdisk_that_cannot_be_formatted_is_ejected(self):
+        self.use_ramdisk()
+        self.env["FAKE_NEWFS_FAIL"] = "1"
+        r = self.signin("alex")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Could not format or mount the RAM disk", r.stderr)
+        self.assertEqual(self.diskutil_calls()[-1][0], "eject")
         self.assertNotIn("add", [a for c in self.calls() if "argv" in c for a in c["argv"]])
 
     @unittest.skipUnless(sys.platform == "darwin", "the RAM disk is macOS only")
