@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""op guard: asks a person before an agent runs an `op` command that can print a secret.
+"""op guard: asks a person before an agent runs any `op` command other than a metadata-only one.
 
-Install it as `op` in a folder that comes before the real `op` on PATH. Every call is passed to the real `op`
-unchanged, except one whose output can hold a secret value, made where no person is at a terminal (stdin is not a
-TTY, or an agent session marker is set). For those it shows a macOS dialog with the command, the command that
-started it, the folder and an optional second-model verdict, and runs `op` only if the person clicks Allow.
-It guards against mistakes by agents that mean well; an agent can still call the real `op` by its full path.
-See README.md next to this file.
+Install it as `op` in a folder that comes before the real `op` on PATH. A call made by a person (the process has a
+controlling terminal and no agent session marker is set) is passed to the real `op` unchanged. A call made by an
+agent is passed unchanged only if it is on a short list of metadata-only commands (item list, vault list, whoami,
+...). Anything else, including commands that print secrets, change or delete data, share items or run programs
+with secrets, shows a macOS dialog with the reason, the command that started it, the folder, an optional
+second-model verdict and the command, and runs `op` only if the person clicks Allow.
+It is a speed bump for agents that mean well, not a security boundary: an agent can still call the real `op` by
+its full path. See README.md next to this file.
 """
 
 import os
@@ -24,6 +26,11 @@ VALUED_FLAGS = {"--account", "--config", "--encoding", "--format", "--session", 
 DIALOG_SECONDS = 300
 REVIEW_SECONDS = 30
 MAX_SHOWN = 1500
+MAX_PART = 400
+# Commands an agent may run without asking: their output is metadata (titles, IDs, vault and account names) and
+# they change nothing.
+METADATA_ONLY = {("item", "list"), ("vault", "list"), ("vault", "get"), ("whoami",), ("account", "list"),
+                 ("account", "get"), ("user", "list"), ("user", "get"), ("group", "list"), ("group", "get")}
 
 
 def positionals(args):
@@ -74,9 +81,32 @@ def sensitive(args, env):
     return None
 
 
+def needs_asking(args, env):
+    """Why an agent must ask before running this command, or None when it may run without asking."""
+    if any(a in ("-h", "--help", "--version") for a in args):
+        return None
+    reason = sensitive(args, env)
+    if reason:
+        return reason
+    if tuple(positionals(args)[:2]) in METADATA_ONLY or tuple(positionals(args)[:1]) in METADATA_ONLY:
+        return None
+    return "not a metadata-only command: it can print secrets, change, delete or share data, or run a program"
+
+
+def has_controlling_terminal():
+    """True when the process belongs to a terminal session, as anything started from a person's shell does, even
+    with stdin redirected. Agents' commands typically run without one (observed for Claude Code)."""
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        return False
+    os.close(fd)
+    return True
+
+
 def agent_context(env):
-    """True when no person is typing at a terminal, or an agent session marker is set."""
-    return not os.isatty(0) or any(env.get(k) for k in AGENT_MARKERS)
+    """True when an agent session marker is set, or the process has no controlling terminal."""
+    return any(env.get(k) for k in AGENT_MARKERS) or not has_controlling_terminal()
 
 
 def real_op():
@@ -101,8 +131,14 @@ def parent_command():
         return ""
 
 
-def clip(text):
-    return text if len(text) <= MAX_SHOWN else text[:MAX_SHOWN] + " ..."
+def clip(text, limit=MAX_SHOWN):
+    return text if len(text) <= limit else text[:limit] + " ..."
+
+
+def shown(text):
+    """Text from the command line, made safe to show: control characters (newlines included) are spelled out, so
+    a command can't add lines that look like the dialog's own, and the text is cut short."""
+    return clip("".join(c if c.isprintable() else repr(c)[1:-1] for c in text), MAX_PART)
 
 
 def review(command, parent, cwd, reason):
@@ -145,8 +181,9 @@ def ask(message):
         return False
     script = (
         "on run argv\n"
+        # No default or cancel button, so a stray Return or Escape can't answer the dialog: only a click can.
         f'display dialog (item 1 of argv) with title "op guard" buttons {{"Deny", "Allow"}} '
-        f'default button "Deny" cancel button "Deny" giving up after {DIALOG_SECONDS}\n'
+        f'giving up after {DIALOG_SECONDS}\n'
         'if gave up of result then return "Deny"\n'
         "return button returned of result\n"
         "end run"
@@ -163,24 +200,26 @@ def main():
     args = sys.argv[1:]
     env = os.environ
     op = real_op()
-    reason = sensitive(args, env)
-    if reason and env.get("OP_GUARD_REVIEWING"):
-        print("op guard: the reviewer may not run op commands that print secrets; denied", file=sys.stderr)
+    if env.get("OP_GUARD_REVIEWING") and needs_asking(args, env):
+        print("op guard: the reviewer may only run metadata-only op commands; denied", file=sys.stderr)
         sys.exit(1)
-    if reason and agent_context(env):
+    reason = needs_asking(args, env) if agent_context(env) else None
+    if reason:
         command = shlex.join(["op"] + args)
         parent = parent_command()
         cwd = os.getcwd()
         agent = next((k for k in AGENT_MARKERS if env.get(k)), "none set (no terminal)")
         verdict = review(command, parent, cwd, reason)
+        # Fixed facts first, then the reviewer's view, then the command text, which the agent controls.
         message = clip(
-            f"An agent wants to run a command that can print secrets: {reason}.\n\n"
-            f"Command:\n{command}\n\nStarted by:\n{parent or '(unknown)'}\n\nFolder: {cwd}\nAgent marker: {agent}"
-            + (f"\n\nReviewer: {verdict}" if verdict else "")
+            f"An agent wants to run an op command: {reason}.\n\n"
+            f"Started by:\n{shown(parent) or '(unknown)'}\n\nFolder: {shown(cwd)}\nAgent marker: {agent}"
+            + (f"\n\nReviewer: {shown(verdict)}" if verdict else "")
+            + f"\n\nCommand:\n{shown(command)}"
         )
         if not ask(message):
-            print(f"op guard: denied `{clip(command)}` ({reason}). Work from metadata (op item list) and read "
-                  f"secret values only inside a script that prints nothing secret; see {DOC}.", file=sys.stderr)
+            print(f"op guard: denied `{clip(command)}` ({reason}). Work from a metadata snapshot (op item list) and "
+                  f"write a plan for a person to apply; see {DOC}.", file=sys.stderr)
             sys.exit(1)
     os.execv(op, [op] + args)
 

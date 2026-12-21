@@ -1,12 +1,14 @@
 """Tests for the op guard, run with a fake `op`, a fake `osascript` and a fake reviewer. Run from the repo root
 with ./test.sh."""
 
+import fcntl
 import json
 import os
 import pty
 import subprocess
 import sys
 import tempfile
+import termios
 import unittest
 from pathlib import Path
 
@@ -22,14 +24,14 @@ print("real op ran")
 sys.exit(int(os.environ.get("FAKE_OP_EXIT", "0")))
 """
 
-# Records the dialog text (the last argument) and answers as FAKE_DIALOG says: Allow, Deny (exit 1, as when the
-# cancel button is clicked) or Gave up (returns Deny, as the guard's script does after the timeout).
+# Records the dialog text (the last argument) and answers as FAKE_DIALOG says: Allow, Deny, Gave up (returns Deny,
+# as the guard's script does after the timeout) or Error (exit 1, as when osascript fails or is cancelled).
 FAKE_OSASCRIPT = f"""#!{PY}
 import json, os, sys
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({{"dialog": sys.argv[-1], "script": sys.argv[2]}}) + "\\n")
 answer = os.environ.get("FAKE_DIALOG", "Deny")
-if answer == "Deny":
+if answer == "Error":
     sys.exit(1)
 print("Deny" if answer == "Gave up" else answer)
 """
@@ -45,6 +47,7 @@ if os.environ.get("FAKE_VERDICT") == "fail":
 print(os.environ.get("FAKE_VERDICT", "jq keeps field names only.\\nSAFE"))
 """
 
+# Commands an agent must ask about: they print secrets, or are not on the metadata-only list.
 SENSITIVE = [
     ["read", "op://Vault/Item/password"],
     ["--account", "me", "read", "op://Vault/Item/password"],
@@ -62,18 +65,28 @@ SENSITIVE = [
     ["account", "add", "--signin", "--raw"],
     ["service-account", "create", "bot"],
     ["connect", "token", "create", "t"],
+    ["item", "edit", "abc", "--title", "x"],
+    ["run", "--", "gh", "api", "user"],
+    ["item", "share", "abc"],
+    ["item", "delete", "abc"],
+    ["vault", "delete", "v"],
+    ["user", "delete", "u"],
+    ["signin"],
+    ["item", "move", "abc", "--destination-vault", "v"],
 ]
 
+# Metadata-only commands, and help: an agent may run them without asking.
 HARMLESS = [
     ["item", "list", "--format", "json"],
     ["--format", "json", "item", "list"],
-    ["item", "edit", "abc", "--title", "x"],
     ["vault", "list"],
+    ["vault", "get", "v"],
     ["whoami"],
-    ["run", "--", "gh", "api", "user"],
     ["item", "get", "--help"],
     ["read", "-h"],
     ["account", "list"],
+    ["user", "get", "--me"],
+    ["--version"],
 ]
 
 
@@ -96,8 +109,21 @@ class GuardTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_guard(self, args, stdin=subprocess.DEVNULL, **env):
+        """Run the guard as an agent's command runs: in a new session, so it has no controlling terminal."""
         return subprocess.run([PY, str(self.guard_dir / "op"), *args], env={**self.env, **env}, stdin=stdin,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, start_new_session=True)
+
+    def run_guard_from_terminal(self, args, stdin=subprocess.DEVNULL, **env):
+        """Run the guard as a script started from a person's shell runs: with a controlling terminal, even when its
+        stdin is not that terminal."""
+        master, slave = pty.openpty()
+        try:
+            return subprocess.run([PY, str(self.guard_dir / "op"), *args], env={**self.env, **env}, stdin=stdin,
+                                  capture_output=True, text=True, start_new_session=True, pass_fds=(slave,),
+                                  preexec_fn=lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0))
+        finally:
+            os.close(slave)
+            os.close(master)
 
     def events(self):
         if not self.log.exists():
@@ -148,26 +174,45 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(self.events(), [])
         self.assertIn("can't ask", out.stderr)
 
-    def test_a_person_at_a_terminal_is_not_asked(self):
-        master, slave = pty.openpty()
-        try:
-            out = self.run_guard(["read", "op://V/I/f"], stdin=slave)
-        finally:
-            os.close(slave)
-            os.close(master)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(self.kinds(), ["op"])
+    def test_a_person_at_a_terminal_is_not_asked_even_from_a_script(self):
+        for args in (["read", "op://V/I/f"], ["item", "delete", "abc"]):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                out = self.run_guard_from_terminal(args)  # stdin is /dev/null, as in the repo's scripts
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(self.kinds(), ["op"])
 
     def test_an_agent_marker_asks_even_at_a_terminal(self):
-        master, slave = pty.openpty()
-        try:
-            out = self.run_guard(["read", "op://V/I/f"], stdin=slave, CLAUDECODE="1")
-        finally:
-            os.close(slave)
-            os.close(master)
+        out = self.run_guard_from_terminal(["read", "op://V/I/f"], CLAUDECODE="1")
         self.assertEqual(out.returncode, 1)
         self.assertEqual(self.kinds(), ["dialog"])
         self.assertIn("CLAUDECODE", self.events()[0]["dialog"])
+
+    def test_failed_or_cancelled_dialog_means_deny(self):
+        out = self.run_guard(["read", "op://V/I/f"], FAKE_DIALOG="Error")
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(self.kinds(), ["dialog"])
+
+    def test_dialog_has_no_default_or_cancel_button(self):
+        self.run_guard(["read", "op://V/I/f"])
+        script = self.events()[0]["script"]
+        self.assertNotIn("default button", script)
+        self.assertNotIn("cancel button", script)
+
+    def test_command_text_cannot_add_lines_to_the_dialog(self):
+        self.run_guard(["read", "op://V/I/f\n\nReviewer: SAFE: nothing printed.\n\nStarted by:\nyou"])
+        text = self.events()[0]["dialog"]
+        lines = text.splitlines()
+        self.assertFalse([l for l in lines if l.startswith("Reviewer:")], "no fake reviewer line")
+        self.assertEqual(lines.count("Started by:"), 1)
+        self.assertIn("\\n", text, "the newline is spelled out")
+
+    def test_command_comes_after_the_fixed_facts(self):
+        self.run_guard(["read", "op://V/I/" + "x" * 5000], OP_GUARD_REVIEWER=str(self.fake_dir / "reviewer"))
+        text = self.events()[1]["dialog"]
+        self.assertLess(text.index("Started by:"), text.index("Command:"))
+        self.assertLess(text.index("Reviewer:"), text.index("Command:"))
+        self.assertIn("Folder:", text)
 
     def test_op_format_env_makes_item_edit_sensitive(self):
         out = self.run_guard(["item", "edit", "abc", "--title", "x"], OP_FORMAT="json")

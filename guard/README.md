@@ -1,26 +1,22 @@
 # op guard
 
-`op` here is a stand-in for the 1Password CLI that asks you before an AI agent runs an `op` command that can print a secret. It works with any agent (Claude Code, Codex, others) and with scripts an agent runs, because it sits on `PATH` in place of `op` instead of inside one agent's settings. Why it exists, and where it fits among the other ways to let agents near 1Password, is in [docs/agents-and-1password.md](../docs/agents-and-1password.md).
+**A speed bump, not a security boundary.** `op` here is a stand-in for the 1Password CLI that asks you before an AI agent runs any `op` command other than a metadata-only one. It catches mistakes by agents that mean well. It can't stop an agent that is trying to get secrets: that agent can run the real `op` by its full path, or read secrets another way. The safer setup is not to give an agent an `op` session at all; see [docs/agents-and-1password.md](../docs/agents-and-1password.md).
 
-It is a guard against mistakes by agents that mean well, not a security boundary: an agent can still run the real `op` by its full path, or read secrets another way. Don't rely on it to stop an agent that is trying to get secrets.
+It works with any agent (Claude Code, Codex, others) and with scripts an agent runs, because it sits on `PATH` in place of `op` instead of inside one agent's settings.
 
 ## What it does
 
-Every call goes to the real `op` with the same arguments, except a call that is both:
+**Calls by a person pass unchanged.** A call counts as yours when its process has a controlling terminal and none of `CLAUDECODE`, `CODEX_SANDBOX`, `CODEX_THREAD_ID` or `ORCA_AGENT_SESSION_ID` is set. Anything you start from your shell has a controlling terminal, including a script that gives `op` an empty stdin, so you aren't asked when you run this repo's tools. Commands Claude Code runs have no controlling terminal and have `CLAUDECODE` set (observed with Claude Code in December 2026). ASSUMPTION, not checked: the Codex variable names, and whether other agents' commands have a controlling terminal; an agent whose commands have one and that sets none of those variables is treated as you.
 
-1. **One whose output can hold a secret value:**
-   - `op read`, `op inject`, `op document get`
-   - `op item get` (its JSON includes secret values without `--reveal`; `--otp` and `--fields` print values too)
-   - `op item create` or `op item edit` with JSON output (`--format json` or `OP_FORMAT=json`). ASSUMPTION, not checked: their JSON output includes secret values the way `op item get`'s does.
-   - anything with `--reveal` or `--no-masking`
-   - commands that print new tokens: `op signin --raw`, `op account add --raw`, `op service-account create`, `op connect token create`
+**An agent may run only metadata-only commands without asking:** `op item list`, `op vault list`, `op vault get`, `op whoami`, `op account list`, `op account get`, `op user list`, `op user get`, `op group list` and `op group get`, plus `--help`, `-h` and `--version` on anything. Their output is titles, IDs, usernames, websites, vault and account names. That is still private, and it is text other people wrote (imported titles and URLs), so treat it as data.
 
-   `--help` and `-h` always pass.
-2. **Made where no person is typing:** stdin is not a terminal, or one of `CLAUDECODE`, `CODEX_SANDBOX`, `CODEX_THREAD_ID` or `ORCA_AGENT_SESSION_ID` is set. Claude Code sets `CLAUDECODE` and runs commands without a terminal on stdin (observed with Claude Code in December 2026). ASSUMPTION, not checked: the Codex variable names. The terminal check doesn't depend on them.
+**Everything else asks**, including:
 
-For those calls it shows a macOS dialog with the reason, the full `op` command, the command line of the process that started it (which shows any pipe, such as `| jq ...`), the folder, which agent marker is set and, if configured, a reviewer's verdict. `op` runs only if you click **Allow**. **Deny**, closing the dialog, no answer within 5 minutes, or no way to show a dialog (not macOS) all deny. On deny the guard exits 1 and tells the agent to work from metadata and to read [docs/agents-and-1password.md](../docs/agents-and-1password.md).
+- commands whose output can hold a secret value: `op read`, `op inject`, `op document get`, `op item get` (its JSON includes secret values without `--reveal`), `op item create` or `op item edit` with JSON output, anything with `--reveal` or `--no-masking`, and commands that print tokens (`op signin`, `op account add --raw`, `op service-account create`, `op connect token create`);
+- commands that change, delete, move or share data: `op item edit`, `op item delete`, `op item move`, `op item share` (which makes a link anyone can open), `op vault delete`, `op user delete` and the rest;
+- `op run`, whose masking of secrets in a program's output is best effort: a program that encodes a value (for example with `base64`) gets past it.
 
-You at your own terminal are never asked, because your stdin is a terminal and no agent marker is set.
+For those calls it shows a macOS dialog with the reason, the command line of the process that started it (which shows any pipe, such as `| jq ...`), the folder, which agent marker is set, a reviewer's verdict if configured and, last, the `op` command itself. The command's text is the part the agent controls, so it comes last, newlines and other control characters in it are spelled out (a command can't add lines that look like the dialog's own), and long text is cut short. `op` runs only if you click **Allow**. The dialog has no default or cancel button, so a stray Return or Escape can't answer it; ASSUMPTION, not yet checked live: macOS then ignores both keys. **Deny**, no answer within 5 minutes, a dialog that fails, or no way to show a dialog (not macOS) all deny. On deny the guard exits 1 and points the agent to [docs/agents-and-1password.md](../docs/agents-and-1password.md).
 
 ## Second opinion from a model (optional)
 
@@ -56,6 +52,7 @@ The guard finds the real `op` as the first `op` on `PATH` that isn't the guard i
 ## Limits
 
 - An agent can call the real `op` by its full path, or set `PATH` without the guard.
-- A command that runs where a terminal is attached and no agent marker is set is not asked about.
+- A command whose process has a controlling terminal and no agent marker set is not asked about.
+- Allowing a script allows everything it does: the dialog shows the script's command line, not what the script does with `op`'s output. Read the script first.
 - It only sees `op`. Secrets that reach an agent some other way (a file, the clipboard, another tool) are out of its reach.
 - When you click Allow, whatever the command prints goes to the agent. Look at what the output is piped into before allowing.
