@@ -201,7 +201,8 @@ class GuardTest(unittest.TestCase):
         for args in (["item", "list", "--format", "JSON"], ["item", "list", "--format=Json"]):
             with self.subTest(args=args):
                 out = self.run_guard(args, FAKE_OP_STDOUT=json.dumps(items))
-                self.assertNotIn("NOTE-FIRST-LINE-5", out.stdout)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(json.loads(out.stdout), [{"id": "2", "category": "SECURE_NOTE"}])
 
     def test_exit_code_of_the_real_op_is_kept(self):
         out = self.run_guard(["vault", "list"], FAKE_OP_EXIT="7")
