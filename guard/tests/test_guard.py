@@ -32,6 +32,7 @@ with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({{"dialog": sys.argv[-1], "script": sys.argv[2]}}) + "\\n")
 answer = os.environ.get("FAKE_DIALOG", "Deny")
 if answer == "Error":
+    print("execution error: something went wrong (-1)", file=sys.stderr)
     sys.exit(1)
 print("Deny" if answer == "Gave up" else answer)
 """
@@ -188,10 +189,18 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(self.kinds(), ["dialog"])
         self.assertIn("CLAUDECODE", self.events()[0]["dialog"])
 
-    def test_failed_or_cancelled_dialog_means_deny(self):
+    def test_failed_or_cancelled_dialog_means_deny_and_says_why(self):
         out = self.run_guard(["read", "op://V/I/f"], FAKE_DIALOG="Error")
         self.assertEqual(out.returncode, 1)
         self.assertEqual(self.kinds(), ["dialog"])
+        self.assertIn("the dialog failed", out.stderr)
+
+    def test_dialog_script_keeps_the_answer_in_a_variable(self):
+        # osascript fails with "The variable result is not defined" when the script reads `result` here.
+        self.run_guard(["read", "op://V/I/f"])
+        script = self.events()[0]["script"]
+        self.assertIn("set answer to display dialog", script)
+        self.assertNotIn(" of result", script)
 
     def test_dialog_has_no_default_or_cancel_button(self):
         self.run_guard(["read", "op://V/I/f"])

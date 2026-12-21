@@ -182,18 +182,24 @@ def ask(message):
     script = (
         "on run argv\n"
         # No default or cancel button, so a stray Return or Escape can't answer the dialog: only a click can.
-        f'display dialog (item 1 of argv) with title "op guard" buttons {{"Deny", "Allow"}} '
+        # The answer goes in a variable: AppleScript's implicit `result` is not defined here (osascript fails with
+        # "The variable result is not defined", observed on macOS in December 2026).
+        f'set answer to display dialog (item 1 of argv) with title "op guard" buttons {{"Deny", "Allow"}} '
         f'giving up after {DIALOG_SECONDS}\n'
-        'if gave up of result then return "Deny"\n'
-        "return button returned of result\n"
+        'if gave up of answer then return "Deny"\n'
+        "return button returned of answer\n"
         "end run"
     )
     try:
         out = subprocess.run([osascript, "-e", script, message], capture_output=True, text=True,
                              stdin=subprocess.DEVNULL, timeout=DIALOG_SECONDS + 30)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"op guard: the dialog failed ({type(e).__name__}); denying", file=sys.stderr)
         return False
-    return out.returncode == 0 and out.stdout.strip() == "Allow"
+    if out.returncode != 0:
+        print(f"op guard: the dialog failed: {out.stderr.strip()[:300]}; denying", file=sys.stderr)
+        return False
+    return out.stdout.strip() == "Allow"
 
 
 def main():
