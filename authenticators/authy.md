@@ -1,4 +1,6 @@
-# Authy: iauhty-export in a nono sandbox
+# Export Authy TOTP codes to 1Password
+
+With [iauhty-export](https://github.com/BOTecko/iauhty-export), run inside a [nono](https://nono.sh) sandbox.
 
 Authy has no export. [iauhty-export](https://github.com/BOTecko/iauhty-export) recovers the TOTP secrets from an encrypted Finder backup of an iPhone with Authy signed in, and writes a password-protected Aegis vault that [`lpa2op.py`](README.md) reads. It does not register a fake Authy device, which other Authy export tools do and which can get the Authy account suspended.
 

@@ -1,6 +1,6 @@
 # 1password-tools
 
-Unofficial tools and notes for moving into and managing [1Password](https://1password.com) with the [`op` CLI](https://developer.1password.com/docs/cli/), including families and AI agents. Not affiliated with or endorsed by 1Password.
+Unofficial tools and notes for moving into and managing [1Password](https://1password.com) with the [`op` CLI](https://developer.1password.com/docs/cli/): Authy, LastPass Authenticator and Chrome, Brave and Dia passwords into 1Password, family accounts, and AI agents. Not affiliated with or endorsed by 1Password.
 
 > [!WARNING]
 > **Working with passwords and AI agents is risky. Use these tools at your own risk.**
@@ -19,7 +19,7 @@ Everything here was written while moving a family off LastPass, Apple Passwords,
 
 | Path | What it does |
 |---|---|
-| [`authenticators/`](authenticators/README.md) | `lpa2op.py`: copy TOTP codes from LastPass Authenticator or any Aegis vault into 1Password logins. [`authy.md`](authenticators/authy.md): export Authy codes (which Authy itself won't do) inside a no-network sandbox. |
+| [`authenticators/`](authenticators/README.md) | `lpa2op.py`: copy TOTP codes from LastPass Authenticator or any Aegis vault into 1Password logins. [`authy.md`](authenticators/authy.md): Authy to 1Password, exporting the codes (which Authy itself won't do) inside a no-network sandbox. |
 | [`browsers/`](browsers/README.md) | `browser2op.py`: copy Chrome, Brave and Dia saved passwords into 1Password. `browser-nosave.py`: stop those browsers saving passwords afterwards. `browser-clear.py`: delete the browser copies once 1Password has them. |
 | [`items/`](items/README.md) | `item-renew.py`: replace items with fresh copies that carry no password history, which 1Password keeps even when you empty the field or duplicate the item. |
 | [`family/`](family/README.md) | `opfam`: run `op` as other members of a 1Password Families account, which the desktop app integration can't do. |
