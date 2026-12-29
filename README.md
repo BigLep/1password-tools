@@ -21,7 +21,7 @@ Everything here was written while moving a family off LastPass, Apple Passwords,
 |---|---|
 | [`authenticators/`](authenticators/README.md) | `lpa2op.py`: copy TOTP codes from LastPass Authenticator or any Aegis vault into 1Password logins. [`authy.md`](authenticators/authy.md): Authy to 1Password, exporting the codes (which Authy itself won't do) inside a no-network sandbox. |
 | [`browsers/`](browsers/README.md) | `browser2op.py`: copy Chrome, Brave and Dia saved passwords into 1Password. `browser-nosave.py`: stop those browsers saving passwords afterwards. `browser-clear.py`: delete the browser copies once 1Password has them. |
-| [`items/`](items/README.md) | `item-renew.py`: replace items with fresh copies that carry no password history, which 1Password keeps even when you empty the field or duplicate the item. |
+| [`items/`](items/README.md) | `item-actions.py`: apply a reviewed CSV of renames, tags, websites, fields, archives and deletes. `item-renew.py`: replace items with fresh copies that carry no password history, which 1Password keeps even when you empty the field or duplicate the item. |
 | [`family/`](family/README.md) | `opfam`: run `op` as other members of a 1Password Families account, which the desktop app integration can't do. |
 | [`guard/`](guard/README.md) | `op`: a stand-in for the 1Password CLI that asks you, in a macOS dialog, before an AI agent runs an `op` command that can print a secret. Works with any agent and with the scripts agents run. |
 | [`docs/working-with-op.md`](docs/working-with-op.md) | What `op` can and can't see (passkeys are invisible to it), how to change items safely, finding duplicates, and letting an agent clean up a vault without seeing secrets. |
