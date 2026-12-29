@@ -14,23 +14,25 @@ The columns are `action`, `item_id`, `title` (the item's title now), `value`, an
 |---|---|---|
 | `title` | new title | renames the item |
 | `tag` | tag | adds the tag |
+| `untag` | tags, separated by commas | removes those tags and keeps the rest; a tag the item doesn't have is ignored |
 | `url` | website | sets the main website |
 | `field` | `name=text` | sets a text field. The text goes on the `op` command line, where other processes can see it, so never use it for a secret |
 | `archive` | tag, or empty | adds the tag if given, then moves the item to the Archive |
 | `delete` | empty | moves the item to Recently Deleted for 30 days |
 
-It checks every row before changing anything, lists them, and asks you to type `yes`. A row is refused if the item is no longer active or its title differs from `title`. On an item tagged with a passkey tag (any tag containing "passkey") only `title` and `tag` run. `archive` and `delete` also read the item, inside the process, and refuse one with a one-time password. Each applied row is marked `done` in a `status` column straight away, so a rerun repeats nothing recorded as done; if it stops between a change and saving that mark, the rerun reports an archived or deleted item as not active. It exits with status 1 if any row failed.
+It checks every row before changing anything, lists them, and asks you to type `yes`. A row is refused if the item is no longer active or its title differs from `title`. On an item tagged with a passkey tag (any tag containing "passkey") only `title`, `tag` and `untag` run. `archive` and `delete` also read the item, inside the process, and refuse one with a one-time password. Each applied row is marked `done` in a `status` column straight away, so a rerun repeats nothing recorded as done; if it stops between a change and saving that mark, the rerun reports an archived or deleted item as not active. It exits with status 1 if any row failed.
 
 ### What it can't do, and why
 
 | Can't | Why |
 |---|---|
 | `url`, `field`, `archive` or `delete` on an item tagged with a passkey tag | On purpose: `op` can't see passkeys, so the tag is the only warning |
+| `untag` a passkey tag, or every tag an item has | On purpose: the first is the only passkey warning. ASSUMPTION: `op` may not clear all tags when given an empty list |
 | `archive` or `delete` an item with a one-time password | On purpose: do it in the app, where you can see what you lose |
 | Set a username, password or notes through `field`, or any secret | On purpose: the value goes on the `op` command line, where other processes can see it |
 | See, move or restore passkeys | `op` doesn't show them ([working with op](../docs/working-with-op.md)) |
 | Edit additional websites, or the website of a "Sign in with" item | `op` doesn't offer the first and refuses the second (observed) |
-| Remove a tag, change a username, create or restore items | Not built yet |
+| Change a username, create or restore items | Not built yet |
 | Move an item to another vault | Not built yet. A moved item gets a new ID. ASSUMPTION: a passkey may not come along |
 | Change a password or notes | Not built yet: it needs a way to pass them other than the command line |
 

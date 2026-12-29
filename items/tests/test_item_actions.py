@@ -93,6 +93,24 @@ class ItemActionsTest(unittest.TestCase):
         self.assertEqual([c[3] for c in fake.changes], ["--tags"])
         self.assertEqual(self.code, 1)
 
+    def test_untag_removes_only_the_named_tags(self):
+        self.items[0]["tags"] = ["Old", "Import 1", "Keep", "Import 2"]
+        self.items[1]["tags"] = ["Sort/HasPasskey", "Import 1"]
+        self.write(["untag", "a", "example.com", "Import 1, Import 2,Absent"], ["tag", "a", "example.com", "New"],
+                   ["untag", "a", "example.com", "Absent"], ["untag", "p", "Passkey site", "Import 1"])
+        fake = FakeOp(self.items)
+        self.run_main(fake)
+        self.assertEqual(fake.changes, [["item", "edit", "a", "--tags", "Old,Keep"],
+                                        ["item", "edit", "a", "--tags", "Old,Keep,New"],
+                                        ["item", "edit", "p", "--tags", "Sort/HasPasskey"]])
+        self.assertEqual(self.statuses(), ["done"] * 4)
+
+    def test_untag_refuses_to_remove_every_tag(self):
+        self.write(["untag", "a", "example.com", "Old"])
+        fake = FakeOp(self.items)
+        self.run_main(fake)
+        self.assertEqual((fake.changes, self.statuses(), self.code), ([], [""], 1))
+
     def test_an_item_with_a_one_time_password_is_not_archived_or_deleted(self):
         self.write(["delete", "a", "example.com", ""], ["archive", "a", "example.com", ""])
         fake = FakeOp(self.items, otp=["a"])
@@ -114,7 +132,8 @@ class ItemActionsTest(unittest.TestCase):
     def test_a_bad_row_stops_everything(self):
         for row in (["remove", "a", "example.com", ""], ["field", "a", "example.com", "password=x"],
                     ["field", "a", "example.com", "a.b=x"], ["title", "a", "example.com", ""],
-                    ["tag", "a", "example.com", "a,b"], ["delete", "--vault", "example.com", ""]):
+                    ["tag", "a", "example.com", "a,b"], ["untag", "a", "example.com", ""],
+                    ["untag", "p", "Passkey site", "Sort/HasPasskey"], ["delete", "--vault", "example.com", ""]):
             self.write(["delete", "a", "example.com", ""], row)
             fake = FakeOp(self.items)
             self.run_main(fake)

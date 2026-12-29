@@ -10,11 +10,13 @@ Usage:
 Columns: action, item_id, title (the item's title now), value, and optionally account. A status column is added,
 and set to done as each row is applied. It lists the rows, asks you to type yes, then changes one row at a time.
 
-Can do: title (rename), tag (add one), url (set the main website), field (set a text field), archive, delete.
+Can do: title (rename), tag (add one), untag (remove some, separated by commas), url (set the main website),
+field (set a text field), archive, delete.
 
 Refused on purpose:
   - url, field, archive and delete on an item tagged as having a passkey: `op` can't see passkeys, so the tag is
-    the only warning, and only renaming and tagging are allowed.
+    the only warning, and only renaming and changing other tags are allowed.
+  - untag on a passkey tag, for the same reason, or on every tag an item has.
   - archive and delete on an item with a one-time password: do those in the app, where you can see what you lose.
   - field on username, password or notes, and field values that are secrets: the value goes on the `op` command
     line, where other processes can see it.
@@ -24,7 +26,6 @@ Not possible through `op`:
   - editing an item's additional websites, or the website of a "Sign in with" item (`op` refuses those).
 
 Not built yet (add it here when a cleanup needs it; nothing is known to prevent it unless said):
-  - removing a tag.
   - changing a username. Passwords and notes would need a way to pass them other than the command line.
   - moving an item to another vault. The item gets a new ID, and ASSUMPTION: a passkey may not come along.
   - creating items, and restoring archived or deleted ones.
@@ -40,9 +41,9 @@ import tempfile
 import time
 
 DEFAULT_ACCOUNT = "my.1password.com"
-ACTIONS = ("title", "tag", "url", "field", "archive", "delete")
-NEEDS_VALUE = ("title", "tag", "url", "field")
-PASSKEY_ALLOWED = ("title", "tag")  # everything else is refused on an item tagged as having a passkey
+ACTIONS = ("title", "tag", "untag", "url", "field", "archive", "delete")
+NEEDS_VALUE = ("title", "tag", "untag", "url", "field")
+PASSKEY_ALLOWED = ("title", "tag", "untag")  # everything else is refused on an item tagged as having a passkey
 RESERVED_FIELDS = ("username", "password", "notesplain", "title", "url", "tags", "category")
 
 
@@ -75,6 +76,8 @@ def problem(row):
         return f"{action} needs a value"
     if action in ("tag", "archive") and "," in value:
         return "a tag can't contain a comma"
+    if action == "untag" and "passkey" in value.lower():
+        return "a passkey tag can't be removed here; it is the only warning that the item has one"
     if action == "field":
         name, sep, _ = value.partition("=")
         # `.`, `\` and `[` mean something to op's assignment syntax, and these names would overwrite built-in fields.
@@ -126,6 +129,12 @@ def apply_row(row, item, account):
     elif action == "field":
         name, _, text = value.partition("=")
         args = ["item", "edit", item_id, f"{name}[text]={text}"]
+    elif action == "untag":
+        remove = {t.strip() for t in value.split(",")}
+        keep = [t for t in tags if t not in remove]
+        if tags and not keep:
+            return "that would remove every tag"
+        args = ["item", "edit", item_id, "--tags", ",".join(keep)] if keep != tags else None
     elif action == "delete":
         args = ["item", "delete", item_id]
     else:  # tag, or archive with an optional tag; --tags replaces them all, so send the old ones too
@@ -140,6 +149,8 @@ def apply_row(row, item, account):
             return err
     if action == "title":
         item["title"] = value
+    elif action == "untag":
+        item["tags"] = keep
     elif value and action in ("tag", "archive") and value not in tags:
         item["tags"] = [*tags, value]
     if action in ("archive", "delete"):
