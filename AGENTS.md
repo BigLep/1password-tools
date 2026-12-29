@@ -27,7 +27,11 @@ When you are an agent working on this repo:
 
 ## Privacy
 
-This repository is public. Keep real people's names, email addresses, account, vault and item IDs, and local paths out of code, tests, docs and commit messages. Examples use `alex`, `alex@example.com` and `example.com`.
+**This repository is public. Never put personal information in it**: not in code, comments, tests, fixtures, docs, commit messages, branch names, pull requests or issues. Personal information includes real people's names, initials used as handles, usernames, email addresses, phone numbers, account, vault and item IDs, which sites or services someone has accounts with, organizations that identify a family (a school, an employer), and local paths that contain a user name.
+
+Examples and test data are made up: `alex`, `alex@example.com`, `example.com`. Never copy a row from a real plan, report, export or `op` listing, even to reproduce a bug; rewrite it with made-up values. Files the tools produce from real accounts belong outside this repository.
+
+Before every commit, read the whole diff, new files included, for anything from a real account. Git history is published too, so removing something in a later commit doesn't unpublish it.
 
 ## Tests
 
