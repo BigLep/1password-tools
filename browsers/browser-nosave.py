@@ -4,6 +4,7 @@
   python3 -I browsers/browser-nosave.py          show each profile's current setting (changes nothing)
   python3 -I browsers/browser-nosave.py --apply  turn saving off in every profile
   ... --apply --skip Work --skip Kids          leave some profiles alone
+  ... --apply --profile Kids                   change only these profiles
 
 The browser must be quit first: it rewrites its Preferences file on exit and
 would undo the change. Each changed Preferences file is backed up next to it as
@@ -40,12 +41,26 @@ def profiles(browser_dir):
         yield prefs
 
 
+def name_of(prefs, data):
+    return (data.get("profile") or {}).get("name") or prefs.parent.name
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--apply", action="store_true", help="turn saving off (browsers must be quit)")
     ap.add_argument("--skip", action="append", default=[], metavar="PROFILE",
                     help="profile name to leave alone (repeatable), for example --skip Work")
+    ap.add_argument("--profile", action="append", default=[], metavar="PROFILE",
+                    help="only these profiles, by name or folder (repeatable; default all)")
     args = ap.parse_args()
+
+    known = set()
+    for bdir, _ in BROWSERS.values():
+        for path in profiles(bdir):
+            known |= {path.parent.name, name_of(path, json.loads(path.read_text()))}
+    missing = [p for p in args.profile if p not in known]
+    if missing:  # a typo must not look like "done"
+        sys.exit(f"No browser profile called {', '.join(map(repr, missing))}; use a profile's name or folder.")
 
     for name, (bdir, proc) in BROWSERS.items():
         if not bdir.is_dir():
@@ -55,7 +70,9 @@ def main():
             continue
         for path in profiles(bdir):
             data = json.loads(path.read_text())
-            pname = (data.get("profile") or {}).get("name") or path.parent.name
+            pname = name_of(path, data)
+            if args.profile and pname not in args.profile and path.parent.name not in args.profile:
+                continue
             before = {k: data.get(k, "default (on)") for k in PREFS}
             off = all(data.get(k) is False for k in PREFS)
             if args.apply and pname in args.skip:

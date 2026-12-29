@@ -191,6 +191,11 @@ class BrowserClearTest(unittest.TestCase):
         for secret in SECRETS.values():
             self.assertNotIn(secret.decode(), text)
 
+    def test_profile_limits_the_plan(self):
+        for wanted in ("Work", "Profile 1"):
+            self.run_cmd("plan", self.plan, "--profile", wanted, "--delete-unmatched")
+            self.assertEqual({r["profile_name"] for r in self.rows().values()}, {"Work"}, wanted)
+
     def test_skip_accepts_a_profile_folder(self):
         self.run_cmd("plan", self.plan, "--skip", "Profile 1")
         self.assertEqual(self.rows()["https://github.com/session"]["note"], "--skip")

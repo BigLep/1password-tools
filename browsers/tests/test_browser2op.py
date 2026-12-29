@@ -70,6 +70,12 @@ class FakeRun:
             pw = self.op_passwords.get(argv[3])
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(
                 {"id": argv[3], "fields": [{"purpose": "PASSWORD", "value": pw}]}), stderr="")
+        if argv[1:3] == ["item", "delete"]:
+            assert "--archive" in argv, "a delete without --archive"
+            if getattr(self, "fail_archive", False):
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="[ERROR] no")
+            self.__dict__.setdefault("archived", []).append(argv[3])
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
         if argv[1:3] == ["item", "create"]:
             if self.fail_creates:
                 pw = next(f["value"] for f in json.loads(input)["fields"] if f["id"] == "password")
@@ -150,6 +156,7 @@ class Browser2opTest(unittest.TestCase):
         argv, item = fake.creates[0]
         self.assertEqual({f["id"]: f["value"] for f in item["fields"]}, {"username": "me@example.com", "password": SECRET})
         self.assertEqual(item["title"], "example.com")
+        self.assertEqual(argv[argv.index("--url") + 1], "https://example.com")
         self.assertNotIn(SECRET, " ".join(argv) + out)
         self.assertIn("Imported/Chrome Personal", argv)
         self.assertEqual(argv[-2:], ["--account", "my.1password.com"])
@@ -195,8 +202,128 @@ class Browser2opTest(unittest.TestCase):
         self.assertIn("1 same", out)
         out = self.run_cmd(FakeRun(self.items, {"gh": "changed"}), "check", self.plan)
         self.assertIn("DIFFERENT", out)
-        self.assertIn("1 different", out)
+        self.assertIn("1 DIFFERENT", out)
         self.assertNotIn("changed", out.replace("DIFFERENT", ""))
+
+    def report(self):
+        with open(self.plan + ".report", newline="") as f:
+            return {r["url"]: r for r in csv.DictReader(f)}
+
+    def check(self, items, passwords):
+        out = self.run_cmd(FakeRun(items, passwords), "check", self.plan, "--report", self.plan + ".report")
+        text = out + Path(self.plan + ".report").read_text()
+        for secret in (SECRET, SECRET2, *passwords.values()):
+            if len(secret) > 3:
+                self.assertNotIn(secret, text)
+        return out
+
+    def test_check_compares_every_matching_item_and_names_its_vault(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        items = [{**self.items[0], "id": "old", "vault": {"name": "Private"}},
+                 {**self.items[0], "id": "new", "vault": {"name": "Shared"}}]
+        self.check(items, {"old": "stale-password", "new": "x"})
+        row = self.report()["https://github.com/session"]
+        self.assertEqual((row["result"], row["items"]), ("same", "Private:old=DIFFERENT; Shared:new=same"))
+
+    def test_check_compares_a_login_without_username_with_every_item_for_the_site(self):
+        con = sqlite3.connect(self.chrome / "Default" / "Login Data")
+        con.execute("insert into logins (origin_url, signon_realm, username_value, password_value, blacklisted_by_user) "
+                    "values ('https://forum.example.org/', 'https://forum.example.org/', '', ?, 0)", (encrypt(SECRET),))
+        con.commit()
+        con.close()
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        items = self.items + [{"id": "f1", "urls": [{"href": "https://forum.example.org"}], "additional_information": "a"},
+                              {"id": "f2", "urls": [{"href": "https://www.forum.example.org"}], "additional_information": "b"}]
+        self.check(items, {"gh": "x", "f1": "other-password", "f2": SECRET})
+        row = self.report()["https://forum.example.org/"]
+        self.assertEqual((row["result"], row["items"]), ("same", "?:f1=DIFFERENT; ?:f2=same"))
+
+    def test_check_also_compares_the_item_the_plan_names(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        rows = self.rows()
+        for r in rows:
+            if r["url"] == "https://shop.example.net/":
+                r.update(action="skip", op_item_id="elsewhere")
+        browser2op.write_plan(self.plan, rows)
+        items = self.items + [{"id": "elsewhere", "urls": [{"href": "https://example.net"}], "additional_information": "x"}]
+        self.check(items, {"gh": "x", "elsewhere": SECRET2})
+        self.assertEqual(self.report()["https://shop.example.net/"]["result"], "same")
+
+    def test_check_compares_a_repeat_that_is_not_in_1password(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        self.check(self.items, {"gh": "x"})
+        report = self.report()
+        repeat = report["https://example.com/other"]  # its password differs from the earlier row's
+        first = report["https://www.example.com/login"]
+        self.assertEqual((repeat["result"], repeat["repeat_of"]), ("repeat-DIFFERENT", first["row"]))
+        self.assertEqual(first["result"], "MISSING")
+        self.assertEqual(os.stat(self.plan + ".report").st_mode & 0o777, 0o600)
+
+    def plan_archive(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        rows = self.rows()
+        for r in rows:
+            r["action"] = "archive" if r["url"] == "https://shop.example.net/" else "skip"
+        browser2op.write_plan(self.plan, rows)
+
+    def test_archive_row_is_created_then_archived(self):
+        self.plan_archive()
+        fake = FakeRun(self.items)
+        out = self.run_cmd(fake, "apply", self.plan, "--yes")
+        argv, item = fake.creates[0]
+        self.assertEqual((len(fake.creates), fake.archived), (1, ["new"]))
+        self.assertEqual(item["title"], "shop.example.net (old browser password)")
+        self.assertIn("Archive/Old browser password", argv[argv.index("--tags") + 1])
+        self.assertNotIn(SECRET2, out + Path(self.plan).read_text())
+        self.assertEqual(self.actions()["https://shop.example.net/"], "done")
+
+    def test_rerun_after_a_failed_archive_does_not_create_again(self):
+        self.plan_archive()
+        fake = FakeRun(self.items)
+        fake.fail_archive = True
+        self.run_cmd(fake, "apply", self.plan, "--yes")
+        self.assertEqual(self.code, 1)
+        again = FakeRun(self.items)
+        self.run_cmd(again, "apply", self.plan, "--yes")
+        self.assertEqual((again.creates, again.archived), ([], ["new"]))
+
+    def test_website_drops_path_query_and_www(self):
+        self.assertEqual(browser2op.website_of("https://www.example.com/reset?token=1#x"), "https://example.com")
+        self.assertEqual(browser2op.website_of("http://me@login.example.com:8080/a"), "http://login.example.com:8080")
+        self.assertEqual(browser2op.website_of("android://abc@com.app/"), "android://abc@com.app/")
+
+    def test_edited_website_is_imported_and_still_verified(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        rows = self.rows()
+        for r in rows:
+            if r["url"] == "https://shop.example.net/":
+                r["website"] = "https://example.net"
+        browser2op.write_plan(self.plan, rows)
+        fake = FakeRun(self.items)
+        self.run_cmd(fake, "apply", self.plan, "--yes")
+        argv, item = fake.creates[1]
+        self.assertEqual((argv[argv.index("--url") + 1], item["title"]), ("https://example.net", "example.net"))
+        imported = {"id": "new", "urls": [{"href": "https://example.net"}], "additional_information": "me"}
+        self.check(self.items + [imported], {"gh": "x", "new": SECRET2})
+        self.assertEqual(self.report()["https://shop.example.net/"]["result"], "same")
+
+    def test_check_after_apply_verifies_imported_rows(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan)
+        self.run_cmd(FakeRun(self.items), "apply", self.plan, "--yes")
+        imported = {"id": "ex", "urls": [{"href": "https://www.example.com/login"}],
+                    "additional_information": "me@example.com", "vault": {"name": "Shared"}}
+        self.check(self.items + [imported], {"gh": "x", "ex": SECRET})
+        self.assertEqual(self.report()["https://www.example.com/login"]["result"], "same")
+
+    def test_plan_profile_limits_rows_before_repeats_are_marked(self):
+        for wanted in ("Work", "Profile 1"):
+            self.run_cmd(FakeRun(self.items), "plan", self.plan, "--profile", wanted)
+            self.assertEqual([(r["profile_name"], r["action"]) for r in self.rows()], [("Work", "create")], wanted)
+
+    def test_plan_refuses_an_unknown_profile(self):
+        self.run_cmd(FakeRun(self.items), "plan", self.plan, "--profile", "Wrok")
+        self.assertIn("Wrok", str(self.code))
+        self.assertFalse(Path(self.plan).exists())
 
     def test_decrypt_rejects_unknown_format(self):
         key = hashlib.pbkdf2_hmac("sha1", SAFE_STORAGE.encode(), b"saltysalt", 1003, 16)

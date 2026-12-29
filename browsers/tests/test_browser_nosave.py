@@ -64,6 +64,21 @@ class BrowserNosaveTest(unittest.TestCase):
         self.assertIn("left alone (--skip)", out)
         self.assertEqual(self.load("Default")["credentials_enable_service"], False)
 
+    def test_profile_changes_only_that_profile(self):
+        before = self.prefs("Default").read_text()
+        for wanted in ("Work", "Profile 1"):
+            self.run_main("--apply", "--profile", wanted)
+            self.assertEqual(self.load("Profile 1")["credentials_enable_service"], False, wanted)
+            self.assertEqual(self.prefs("Default").read_text(), before, wanted)
+
+    def test_unknown_profile_changes_nothing(self):
+        before = self.prefs("Default").read_text()
+        with self.assertRaises(SystemExit) as cm:
+            self.run_main("--apply", "--profile", "Work", "--profile", "Wrok")
+        self.assertIn("Wrok", str(cm.exception.code))
+        self.assertEqual(self.prefs("Default").read_text(), before)
+        self.assertNotIn("credentials_enable_service", self.load("Profile 1"))
+
     def test_running_browser_is_not_touched(self):
         before = self.prefs("Default").read_text()
         out = self.run_main("--apply", is_running=True)

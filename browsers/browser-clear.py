@@ -14,7 +14,7 @@ Three steps:
   3. verify: rescans and marks the rows that are gone; reports any login that sync brought back.
 
 Usage:
-  python3 -I browsers/browser-clear.py plan   [PLAN.csv] [--browser chrome] [--account ACCOUNT]... [--skip PROFILE]... [--delete-unmatched]
+  python3 -I browsers/browser-clear.py plan   [PLAN.csv] [--browser chrome] [--account ACCOUNT]... [--profile PROFILE]... [--skip PROFILE]... [--delete-unmatched]
   python3 -I browsers/browser-clear.py apply  [PLAN.csv] [--yes]
   python3 -I browsers/browser-clear.py verify [PLAN.csv]
 
@@ -123,7 +123,10 @@ def cmd_plan(args):
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         wanted = {k: v for k, v in BROWSERS.items() if not args.browser or k in args.browser}
-        for n, r in enumerate(scan(tmp, wanted), 1):
+        b2o.require_profiles(wanted, args.profile)
+        found = (r for r in scan(tmp, wanted)
+                 if not args.profile or r["profile_name"] in args.profile or r["profile_dir"] in args.profile)
+        for n, r in enumerate(found, 1):
             r["row"] = str(n)
             hit = have.get(key_of(r))
             # Usernames match exactly: on a site where "Alex" and "alex" are different accounts, a login 1Password
@@ -352,6 +355,8 @@ def main():
                            help="only these browsers (repeatable; default all)")
             p.add_argument("--account", action="append",
                            help=f"1Password account to compare with (repeatable; default {b2o.DEFAULT_ACCOUNT})")
+            p.add_argument("--profile", action="append", default=[], metavar="PROFILE",
+                           help="only these profiles, by name or folder (repeatable; default all)")
             p.add_argument("--skip", action="append", default=[], metavar="PROFILE",
                            help="profile name or folder to leave alone (repeatable), for example --skip Work")
             p.add_argument("--delete-unmatched", action="store_true",
